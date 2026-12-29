@@ -1,0 +1,40 @@
+{
+  "name": "ebb",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ebb: an original 3D multiplayer sandboarding game for the browser. The sea left. The waves stayed.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && vite build --ssr server/index.ts --outDir dist/server",
+    "start": "node dist/server/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run test:unit && npm run test:sim",
+    "test:unit": "node --test \"tests/unit/*.test.ts\"",
+    "test:sim": "node tests/sim/ride.ts",
+    "test:build": "node tests/smoke.mjs",
+    "test:rooms": "node tests/browser/multi.mjs",
+    "test:parity": "node tests/browser/parity.mjs",
+    "bots": "node tests/bots.ts",
+    "test:soak": "node tests/browser/soak.mjs",
+    "tour": "node tests/browser/tour.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/figtree": "^6.0.0",
+    "@fontsource/marcellus": "^6.0.0",
+    "meshoptimizer": "^1.3.0",
+    "three": "^0.188.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "@types/ws": "^8.18.2",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
