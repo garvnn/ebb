@@ -6,12 +6,13 @@ import { InstancedMesh, Matrix4, Mesh, Object3D, Quaternion, type Scene, type Sh
 import { clamp, hash3, lerp, mulberry, pick, type Rng, smooth, wrapPi } from "../core/math.ts";
 import { surface } from "../gfx/surface.ts";
 import type { Body, Obstacles, Rail } from "../rider/body.ts";
+import type { Devil } from "./devils.ts";
 import { buildLods, type PropKey } from "./props.ts";
 import { TIDE_HIGH } from "./tide.ts";
 import { newSample, type Terrain } from "./terrain.ts";
 import type { TerrainUniforms } from "./terrainGLSL.ts";
 
-export type PlaceKind = "light" | "ribs" | "spine" | "arch" | "stack" | "wreck" | "buoy" | "shell" | "anchor" | "kelp" | "small";
+export type PlaceKind = "light" | "ribs" | "spine" | "arch" | "stack" | "wreck" | "buoy" | "shell" | "anchor" | "kelp" | "small" | "fans" | "fin" | "village" | "diver" | "pennants";
 interface Part { k: PropKey; m: Matrix4 }
 interface Capsule { ax: number; ay: number; az: number; bx: number; by: number; bz: number; r: number }
 export interface Gate { x: number; y: number; z: number; nx: number; nz: number; half: number; top: number; i: number }
@@ -35,6 +36,10 @@ const NAMES: Partial<Record<PlaceKind, string[]>> = {
   wreck: ["The Patience", "The Marigold", "Second Wind", "The Obedient", "Lady Fathom", "Far Harbour", "The Unsunk", "The Good Intention"],
   shell: ["The Listening Shell", "Echo's House", "The Slow Clock"],
   anchor: ["Dead Weight", "The Last Mooring", "Hold Fast"],
+  fans: ["The Red Orchard", "Lacework", "The Quiet Grove", "Fan Garden"],
+  fin: ["The Widow", "Old Patience", "The Black Sail", "Grandfather", "The Tall Friend"],
+  village: ["Low Harbour", "Salt Row", "Nine Chimneys", "Wintering", "The Lower Street"],
+  diver: ["The Listener", "Deep Thomas", "The Held Breath"],
 };
 
 export const lightAt = (seed: number, a: number, b: number) => {
@@ -45,7 +50,9 @@ export const lightAt = (seed: number, a: number, b: number) => {
 
 const Y = new Vector3(0, 1, 0), _q = new Quaternion(), _q2 = new Quaternion(), _s = new Vector3(), _p = new Vector3(), _v = new Vector3();
 
-const CAP: Record<PropKey, number> = { rib: 420, skull: 12, vertebra: 900, arch0: 14, arch1: 14, stack0: 20, stack1: 20, tower: 10, roof: 10, hull: 12, mast: 12, buoy: 24, bell: 1, shell: 12, stone0: 220, stone1: 220, tuft0: 220, tuft1: 220, kelp0: 260, kelp1: 260, anchor: 14 };
+const CAP: Record<PropKey, number> = { rib: 420, skull: 12, vertebra: 900, arch0: 14, arch1: 14, stack0: 20, stack1: 20, tower: 10, roof: 10, hull: 30, mast: 12, buoy: 24, bell: 1, shell: 12, stone0: 220, stone1: 220, tuft0: 220, tuft1: 220, kelp0: 260, kelp1: 260, anchor: 14, grass0: 900, grass1: 900, fan0: 90, fan1: 90, fin: 12, house0: 30, house1: 30, helmet: 6, pole: 90, flag: 90, log: 60 };
+/** Small things, and how far away they stop being drawn. */
+const SMALL: Partial<Record<PropKey, number>> = { stone0: 380, stone1: 380, tuft0: 380, tuft1: 380, log: 380, grass0: 230, grass1: 230, vertebra: 1100, pole: 700, flag: 700 };
 
 export class Places implements Obstacles {
   readonly cells = new Map<string, Cell>();
@@ -61,6 +68,7 @@ export class Places implements Obstacles {
   private rx = Infinity; private rz = Infinity;
   readonly solid: ShaderMaterial;
   readonly plant: ShaderMaterial;
+  private mats: Partial<Record<PropKey, ShaderMaterial>> = {};
   private queue: [number, number][] = [];
   private ci = NaN; private cj = NaN;
   private dirty = true;
@@ -71,6 +79,9 @@ export class Places implements Obstacles {
   time = 0;
   onBell: (p: Place) => void = () => {};
   onJelly: (j: Jelly) => void = () => {};
+  onDevil: (d: Devil) => void = () => {};
+  /** Dust devils turning nearby. */
+  devils: Devil[] = [];
 
   constructor(scene: Scene, terrain: Terrain, tu: TerrainUniforms, radius: number, castAll: boolean) {
     this.terrain = terrain;
@@ -79,19 +90,24 @@ export class Places implements Obstacles {
     const geo: Record<PropKey, BufferGeometry[]> = buildLods();
     this.solid = surface({ sanded: tu, nearFade: true });
     this.plant = surface({ sway: true, thin: 0.7, doubleSide: true });
+    const bits = surface({ sanded: tu, nearFade: true, farFade: 380 }), grass = surface({ sway: 14, thin: 0.8, doubleSide: true, farFade: 230 }), far = surface({ sanded: tu, farFade: 700 });
+    for (const k of ["stone0", "stone1", "tuft0", "tuft1", "log"] as const) this.mats[k] = bits;
+    this.mats.grass0 = this.mats.grass1 = grass; this.mats.kelp0 = this.mats.kelp1 = this.plant;
+    this.mats.fan0 = this.mats.fan1 = surface({ sanded: tu, thin: 0.9, nearFade: true });
+    this.mats.pole = far; this.mats.flag = surface({ flag: true, thin: 0.8, doubleSide: true, farFade: 700 });
     for (const k of Object.keys(geo) as PropKey[]) {
       if (k === "bell") {
         for (let i = 0; i < 5; i++) { const m = new Mesh(geo.bell[0], this.solid); m.visible = false; m.layers.enable(1); this.bells.push(m); scene.add(m); }
         continue;
       }
-      const kelp = k.startsWith("kelp");
+      const light = /^(kelp|stone|tuft|grass|log)/.test(k);
       this.meshes[k] = geo[k].map((g, lod) => {
-        const m = new InstancedMesh(g, kelp ? this.plant : this.solid, CAP[k]);
+        const m = new InstancedMesh(g, this.mats[k] ?? this.solid, CAP[k]);
         m.count = 0;
         m.frustumCulled = false;
         m.matrixAutoUpdate = false;
         // Only the nearest level can fall inside the shadow map.
-        if (lod === 0 && (castAll || !(kelp || k.startsWith("stone") || k.startsWith("tuft")))) m.layers.enable(1);
+        if (lod === 0 && (castAll || !light)) m.layers.enable(1);
         scene.add(m);
         return m;
       });
@@ -164,9 +180,9 @@ export class Places implements Obstacles {
     if (!light && !near0) {
       const roll = r();
       const table: [PlaceKind | "none", number][] =
-        b > 0.14 ? [["arch", 0.24], ["stack", 0.14], ["kelp", 0.22], ["spine", 0.12], ["ribs", 0.05]]
-        : b < -0.14 ? [["wreck", 0.18], ["buoy", 0.18], ["shell", 0.09], ["anchor", 0.10], ["spine", 0.10], ["ribs", 0.08]]
-        : [["spine", 0.19], ["ribs", 0.13], ["kelp", 0.13], ["buoy", 0.08], ["arch", 0.07], ["wreck", 0.05], ["anchor", 0.03]];
+        b > 0.14 ? [["arch", 0.17], ["stack", 0.10], ["kelp", 0.14], ["spine", 0.09], ["ribs", 0.04], ["fans", 0.22], ["fin", 0.03]]
+        : b < -0.14 ? [["wreck", 0.15], ["buoy", 0.13], ["shell", 0.08], ["anchor", 0.07], ["spine", 0.08], ["ribs", 0.06], ["village", 0.11], ["diver", 0.05], ["pennants", 0.05]]
+        : [["spine", 0.14], ["ribs", 0.10], ["kelp", 0.06], ["buoy", 0.05], ["arch", 0.06], ["wreck", 0.04], ["anchor", 0.02], ["pennants", 0.12], ["fin", 0.06], ["village", 0.05], ["fans", 0.05], ["diver", 0.02]];
       let acc = 0;
       for (const [k, w] of table) { acc += w; if (roll < acc) { this.make(k as PlaceKind, cell, x, z, r); break; } }
     }
@@ -285,6 +301,58 @@ export class Places implements Obstacles {
         this.add(p, r() < 0.5 ? "kelp0" : "kelp1", px, this.ground(px, pz) - 0.1, pz, _q.setFromAxisAngle(Y, r() * 6.28), 0.65 + r() * 0.6);
       }
       p.r = 24; p.reach = 1000;
+    } else if (k === "fans") {
+      // A grove, faces to the wind, with a lane through it.
+      const n = 6 + Math.floor(r() * 7);
+      for (let i = 0; i < n; i++) {
+        const side = i % 2 ? 1 : -1, lx = side * (5 + r() * 17), lz = ((i + r()) / n - 0.5) * 78, s = 0.55 + r() * r() * 0.75, px = x + rx * lx + fx * lz, pz = z + rz * lx + fz * lz;
+        _q.setFromAxisAngle(Y, -yaw + (r() - 0.5) * 0.9).multiply(_q2.setFromAxisAngle(_v.set(1, 0, 0), -0.06 - r() * 0.12));
+        this.add(p, r() < 0.55 ? "fan0" : "fan1", px, this.ground(px, pz) - 0.2, pz, _q, s);
+        cap(lx, lz, -1, 3 * s, 0.32 * s + 0.1);
+      }
+      p.r = 34; p.reach = 1300;
+    } else if (k === "fin") {
+      const s = 0.8 + r() * 0.75, turn = yaw + (r() - 0.5) * 0.8;
+      _q.setFromAxisAngle(Y, -turn).multiply(_q2.setFromAxisAngle(_v.set(0, 0, 1), (r() - 0.5) * 0.16));
+      this.add(p, "fin", x, p.y - 2 * s, z, _q, s);
+      const dx = Math.sin(turn), dz = -Math.cos(turn);
+      for (const [a, b, rad] of [[-13, 1, 6.2], [-15, 10, 4.6]] as const) p.solids.push({ ax: x + dx * a * s, ay: p.y - 6, az: z + dz * a * s, bx: x + dx * b * s, by: p.y + 9 * s, bz: z + dz * b * s, r: rad * s });
+      p.r = 34 * s; p.reach = 2400;
+    } else if (k === "village") {
+      // One street, running down to where the water was.
+      const n = 5 + Math.floor(r() * 4);
+      for (let i = 0; i < n; i++) {
+        const side = i % 2 ? 1 : -1, lx = side * (8.5 + r() * 5), lz = (i - (n - 1) / 2) * 10.5 + (r() - 0.5) * 4, px = x + rx * lx + fx * lz, pz = z + rz * lx + fz * lz, s = 0.9 + r() * 0.35, sunk = 0.4 + r() * r() * 2.6;
+        _q.setFromAxisAngle(Y, -yaw + side * Math.PI / 2 + (r() - 0.5) * 0.5).multiply(_q2.setFromAxisAngle(_v.set(r() - 0.5, 0, r() - 0.5).normalize(), r() * 0.17));
+        this.add(p, r() < 0.55 ? "house0" : "house1", px, this.ground(px, pz) - sunk, pz, _q, s);
+        cap(lx, lz, -2, 2.2, 2.7 * s);
+      }
+      for (let i = 0; i < 2; i++) {
+        const lx = (r() - 0.5) * 9, lz = -n * 5.2 - 6 - i * 8, px = x + rx * lx + fx * lz, pz = z + rz * lx + fz * lz;
+        _q.setFromAxisAngle(Y, r() * 6.28).multiply(_q2.setFromAxisAngle(_v.set(0, 0, 1), 0.35 + r() * 0.3));
+        this.add(p, "hull", px, this.ground(px, pz) - 0.25, pz, _q, 0.27);
+      }
+      p.gates.push({ x, y: this.ground(x, z), z, nx: fx, nz: fz, half: 6, top: 9, i: 0 });
+      p.r = 40; p.reach = 1500;
+    } else if (k === "diver") {
+      const [bx, bz] = this.crest(x, z, 30), s = 0.85 + r() * 0.35;
+      p.x = bx; p.z = bz; p.y = this.ground(bx, bz);
+      // Looks back up the slope, at whoever is coming.
+      _q.setFromAxisAngle(Y, -yaw + (r() - 0.5) * 0.7 + Math.PI).multiply(_q2.setFromAxisAngle(_v.set(1, 0, 0), -0.12 - r() * 0.2)).multiply(_q2.setFromAxisAngle(_v.set(0, 0, 1), (r() - 0.5) * 0.7));
+      this.add(p, "helmet", bx, p.y + 2.6 * s, bz, _q, s);
+      p.solids.push({ ax: bx, ay: p.y + 1, az: bz, bx, by: p.y + 3, bz, r: 6.7 * s });
+      p.r = 24; p.reach = 1700;
+    } else if (k === "pennants") {
+      // A line of poles, left and right of the fall line. It was a channel once; now it is a slalom.
+      const n = 7 + Math.floor(r() * 4), gap = 27, wide = 6 + r() * 4;
+      for (let i = 0; i < n; i++) {
+        const lx = (i % 2 ? 1 : -1) * wide * (0.8 + r() * 0.3), lz = (i - (n - 1) / 2) * gap, px = x + rx * lx + fx * lz, pz = z + rz * lx + fz * lz, y = this.ground(px, pz);
+        _q.setFromAxisAngle(_v.set(r() - 0.5, 0, r() - 0.5).normalize(), r() * 0.12);
+        this.add(p, "pole", px, y, pz, _q, 1);
+        this.add(p, "flag", px + 0.09, y + 3.95, pz, _q.setFromAxisAngle(Y, Math.PI / 2 + (r() - 0.5) * 0.5), 0.9 + r() * 0.25);
+        p.gates.push({ x: px, y, z: pz, nx: fx, nz: fz, half: 4.2, top: 5, i });
+      }
+      p.r = n * gap * 0.52; p.reach = 750;
     }
     cell.places.push(p);
   }
@@ -332,6 +400,20 @@ export class Places implements Obstacles {
         if (coral) this.add(p, r() < 0.5 ? "tuft0" : "tuft1", x, y - 0.05, z, _q, 0.7 + r() * 0.9);
         else this.add(p, r() < 0.5 ? "stone0" : "stone1", x, y - 0.12, z, _q, 0.35 + r() * r() * 1.3);
       }
+    }
+    // Grass holds where the ground is not too steep and not salt. It grows in drifts, thick in the middle.
+    for (let g = 0, n = b < -0.2 ? 0 : 4 + Math.floor(r() * 5); g < n; g++) {
+      const gx = cx + (r() - 0.5) * CELL, gz = cz + (r() - 0.5) * CELL, m = 12 + Math.floor(r() * 24), wide = 4 + r() * 9, turn = r() * 3.14;
+      for (let i = 0; i < m; i++) {
+        const a = r() * 6.28, d = r() * wide, u = Math.cos(a) * d * 1.6, w = Math.sin(a) * d * 0.6, x = gx + u * Math.cos(turn) - w * Math.sin(turn), z = gz + u * Math.sin(turn) + w * Math.cos(turn), S = this.terrain.sample(x, z, this.o);
+        if (Math.hypot(S.dx, S.dz) > 0.42) continue;
+        this.add(p, r() < 0.6 ? "grass0" : "grass1", x, S.y - 0.03, z, _q.setFromAxisAngle(Y, r() * 6.28), (1.1 + r() * 0.95) * (1.2 - 0.55 * (d / wide)));
+      }
+    }
+    for (let i = 0; i < 2; i++) if (r() < 0.45) {
+      const x = cx + (r() - 0.5) * CELL, z = cz + (r() - 0.5) * CELL, S = this.terrain.sample(x, z, this.o);
+      _q.setFromUnitVectors(Y, _v.set(-S.dx, 1, -S.dz).normalize()).multiply(_q2.setFromAxisAngle(Y, r() * 6.28));
+      this.add(p, "log", x, S.y - 0.06, z, _q, 0.7 + r() * 0.8);
     }
     cell.places.push(p);
   }
@@ -414,8 +496,8 @@ export class Places implements Obstacles {
     for (const c of this.cells.values()) for (const p of c.places) {
       if (Math.hypot(p.x - x, p.z - z) > p.reach + CELL) continue;
       for (const q of p.parts) {
-        const e = q.m.elements, d = Math.hypot(p.x + e[12] - x, p.z + e[14] - z), S = this.meshes[q.k], small = q.k.startsWith("tuft") || q.k.startsWith("stone") || q.k === "vertebra";
-        if (small && d > (q.k === "vertebra" ? 1100 : 380)) continue;
+        const e = q.m.elements, d = Math.hypot(p.x + e[12] - x, p.z + e[14] - z), S = this.meshes[q.k], end = SMALL[q.k], small = end !== undefined;
+        if (small && d > end) continue;
         const m = S[Math.min(S.length - 1, d < (small ? 60 : 130) ? 0 : d < (small ? 170 : 420) ? 1 : 2)], i = m.count;
         if (i >= CAP[q.k]) continue;
         const a = m.instanceMatrix.array as Float32Array;
@@ -516,6 +598,7 @@ export class Places implements Obstacles {
 
   bounce(b: Body): number {
     if (b.vy > 5) return 0;
+    for (const d of this.devils) if (d.k > 0.4 && (d.x - b.x) ** 2 + (d.z - b.z) ** 2 < 12 && b.y - d.y < 11) { this.onDevil(d); return 13.5; }
     for (const c of this.cells.values()) for (const j of c.jellies) {
       const y = this.jellyY(j), dx = j.x - b.x, dz = j.z - b.z, dy = b.y - y;
       if (dx * dx + dz * dz < 7.5 * j.s && dy > -1.6 && dy < 1.8 * j.s) { j.hit = 0; this.onJelly(j); return 12.5; }

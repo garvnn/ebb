@@ -1,5 +1,5 @@
 /** Wire format, shared by the browser and the server. Control messages are JSON, movement is packed binary. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 export const MAX_PLAYERS = 8;
 export const SEND_HZ = 20;
 /** Seconds a dropped player keeps their place. */
@@ -11,7 +11,9 @@ export const CHORUS_WINDOW = 14;
 /** Room clock at creation, chosen so a fresh room opens in late afternoon light. */
 export const START_CLOCK = 542;
 
-export interface PlayerInfo { id: number; name: string; rider: string; away?: boolean }
+/** Who someone is and what they ride. */
+export interface Look { name: string; rider: string; board: string; paint: number }
+export interface PlayerInfo extends Look { id: number; away?: boolean }
 export interface RaceInfo {
   id: number; by: number; from: [number, number]; to: [number, number]; name: string;
   /** Room clock when the riders are released. */
@@ -19,8 +21,8 @@ export interface RaceInfo {
 }
 
 export type ClientMsg =
-  | { t: "hello"; v: number; room?: string; name: string; rider: string; token?: string; clock?: number }
-  | { t: "look"; name: string; rider: string }
+  | ({ t: "hello"; v: number; room?: string; token?: string; clock?: number } & Look)
+  | ({ t: "look" } & Look)
   | { t: "lit"; key: string }
   | { t: "call"; n: number }
   | { t: "race"; from: [number, number]; to: [number, number]; name: string }

@@ -70,7 +70,7 @@ export class Cloth {
    * place(i, out) gives the pinned position for the top row, in rider-relative world axes.
    * wind is the apparent wind, accel the rider's own acceleration, capsule keeps cloth off the body.
    */
-  step(dt: number, time: number, place: (i: number, all: boolean, out: Vector3) => void, wind: Vector3, accel: Vector3, cap: { a: Vector3; b: Vector3; r: number } | null, floor: { y: number; nx: number; ny: number; nz: number } | null, tmp: Vector3) {
+  step(dt: number, time: number, place: (i: number, all: boolean, out: Vector3) => void, wind: Vector3, accel: Vector3, cap: { a: Vector3; b: Vector3; r: number } | null, floor: { y: number; nx: number; ny: number; nz: number } | null, tmp: Vector3, limbs: { a: Vector3; b: Vector3; r: number }[] | null = null) {
     const { p, o, cols, rows } = this, N = cols * rows;
     if (this.fresh) {
       for (let i = 0; i < N; i++) { place(i, true, tmp); p[i * 3] = o[i * 3] = tmp.x; p[i * 3 + 1] = o[i * 3 + 1] = tmp.y; p[i * 3 + 2] = o[i * 3 + 2] = tmp.z; }
@@ -119,6 +119,22 @@ export class Cloth {
           const t = Math.min(1, Math.max(0, (px * dx + py * dy + pz * dz) / l2));
           const qx = px - dx * t, qy = py - dy * t, qz = pz - dz * t, d = Math.hypot(qx, qy, qz);
           if (d < r && d > 1e-5) { const k = (r - d) / d; p[j] += qx * k; p[j + 1] += qy * k; p[j + 2] += qz * k; }
+        }
+      }
+      // Arms and thighs stay under the cloth: anything lying across one is lifted outward, away from the spine.
+      if (limbs && cap) for (const { a, b, r } of limbs) {
+        const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, l2 = dx * dx + dy * dy + dz * dz || 1e-6, ax = cap.b.x - cap.a.x, ay = cap.b.y - cap.a.y, az = cap.b.z - cap.a.z, al = ax * ax + ay * ay + az * az || 1e-6;
+        for (let i = cols; i < N; i++) {
+          const j = i * 3, t = Math.min(1, Math.max(0, ((p[j] - a.x) * dx + (p[j + 1] - a.y) * dy + (p[j + 2] - a.z) * dz) / l2));
+          const lx = a.x + dx * t, ly = a.y + dy * t, lz = a.z + dz * t, qx = p[j] - lx, qy = p[j + 1] - ly, qz = p[j + 2] - lz;
+          const s = ((lx - cap.a.x) * ax + (ly - cap.a.y) * ay + (lz - cap.a.z) * az) / al;
+          let ux = lx - cap.a.x - ax * s, uy = ly - cap.a.y - ay * s, uz = lz - cap.a.z - az * s; const ul = Math.hypot(ux, uy, uz);
+          if (ul < 0.05) continue;
+          ux /= ul; uy /= ul; uz /= ul;
+          const along = qx * ux + qy * uy + qz * uz, side = Math.sqrt(Math.max(0, qx * qx + qy * qy + qz * qz - along * along));
+          if (side >= r || along < -0.32) continue;
+          const want = Math.sqrt(r * r - side * side);
+          if (along < want) { const k = Math.min(0.12, want - along); p[j] += ux * k; p[j + 1] += uy * k; p[j + 2] += uz * k; }
         }
       }
       if (floor) for (let i = cols; i < N; i++) {

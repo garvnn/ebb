@@ -1,10 +1,10 @@
 /** Connection to a room: handshake, clock sync, reconnects. Knows nothing about rendering. */
 import {
-  type ClientMsg, KIND_MOTION, KIND_SNAPSHOT, type Motion, MOTION_BYTES, newMotion, PROTOCOL, type PlayerInfo, readMotion, type ServerMsg, START_CLOCK, writeMotion,
+  type ClientMsg, KIND_MOTION, KIND_SNAPSHOT, type Look, type Motion, MOTION_BYTES, newMotion, PROTOCOL, type PlayerInfo, readMotion, type ServerMsg, START_CLOCK, writeMotion,
 } from "../../shared/protocol.ts";
 
 export type Status = "solo" | "joining" | "live" | "lost";
-export interface Profile { name: string; rider: string }
+export type Profile = Look;
 export interface SessionEvents {
   status(s: Status, detail?: string): void;
   welcome(m: Extract<ServerMsg, { t: "welcome" }>): void;
@@ -20,7 +20,7 @@ export class Session {
   rtt = 0;
   private ws: WebSocket | null = null;
   private token = "";
-  private profile: Profile = { name: "", rider: "" };
+  private profile: Profile = { name: "", rider: "", board: "", paint: 0 };
   private ev: SessionEvents;
   private tries = 0;
   private retry = 0;
@@ -151,7 +151,13 @@ export class Session {
 
   private ping() { this.send({ t: "ping", c: performance.now() }); }
   send(m: ClientMsg) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)); }
-  look(p: Profile) { this.profile = p; if (this.status === "live") this.send({ t: "look", ...p }); }
+  /** Tells the room how this rider looks now. Someone flicking through the cast sends one message, not ten. */
+  look(p: Profile) {
+    this.profile = p;
+    clearTimeout(this.lookT);
+    this.lookT = setTimeout(() => { if (this.status === "live") this.send({ t: "look", ...this.profile }); }, 220);
+  }
+  private lookT: ReturnType<typeof setTimeout> | undefined;
 
   sendMotion(m: Motion) {
     if (this.status !== "live" || this.ws?.readyState !== 1 || this.ws.bufferedAmount > 8000) return;

@@ -11,6 +11,11 @@ export class Input {
   onAction: (a: Action) => void = () => {};
   onLook: (dx: number, dy: number) => void = () => {};
   onDevice: (d: string) => void = () => {};
+  /** While choosing a rider, a drag turns the view, a pinch or wheel brings it closer and a tap says "show me". */
+  preview = false;
+  onTurn: (dx: number, dy: number) => void = () => {};
+  onZoom: (k: number) => void = () => {};
+  onTap: () => void = () => {};
   /** Touch stick for the overlay to draw: centre, knob, active. */
   readonly stick = { x: 0, y: 0, kx: 0, ky: 0, on: false, press: false };
   private keys = new Set<string>();
@@ -70,6 +75,34 @@ export class Input {
     el.addEventListener("pointerup", up);
     el.addEventListener("pointercancel", up);
     el.addEventListener("contextmenu", (e) => e.preventDefault());
+    this.handle(el);
+  }
+
+  /** Turning something over in your hands. */
+  private handle(el: HTMLElement) {
+    const at = new Map<number, { x: number; y: number }>();
+    let moved = 0, gap = 0;
+    const spread = () => { const [a, b] = [...at.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+    el.addEventListener("pointerdown", (e) => {
+      if (!this.preview) return;
+      if (!at.size) moved = 0;
+      at.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (at.size === 2) gap = spread();
+      try { el.setPointerCapture(e.pointerId); } catch { /* synthetic events cannot be captured */ }
+    });
+    el.addEventListener("pointermove", (e) => {
+      const p = at.get(e.pointerId);
+      if (!p) return;
+      const dx = e.clientX - p.x, dy = e.clientY - p.y;
+      p.x = e.clientX; p.y = e.clientY;
+      moved += Math.abs(dx) + Math.abs(dy);
+      if (at.size === 1) this.onTurn(dx, dy);
+      else if (at.size === 2) { const g = spread(); if (gap > 0 && g > 0) this.onZoom(gap / g); gap = g; moved += 99; }
+    });
+    const up = (e: PointerEvent) => { if (at.delete(e.pointerId) && !at.size && moved < 7 && e.type === "pointerup" && this.preview) this.onTap(); };
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    el.addEventListener("wheel", (e) => { if (!this.preview) return; e.preventDefault(); this.onZoom(Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * 0.002)); }, { passive: false });
   }
 
   private use(d: "keys" | "touch" | "pad") { if (this.device !== d) { this.device = d; this.onDevice(d); } }

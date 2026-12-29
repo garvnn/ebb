@@ -21,7 +21,18 @@ type MoodKey = keyof typeof MOODS;
 export interface RideSound {
   speed: number; slip: number; brake: number; mode: "ground" | "air" | "rail" | "tumble"; sail: number; wet: number; flow: number;
   dust: number; tod: number; night: number; tide: number; kelp: number; height: number;
+  /** How hard the edge is set, 0..1. */
+  lean: number;
+  /** What is underfoot, 0..1 each. */
+  soft: number; crust: number; coral: number;
+  /** Board length and rider weight, -1..1. A long board rumbles, a short one hisses. */
+  size: number;
+  /** The nearest friend's board: how close, 0..1, and on which side. */
+  beside: number; side: number;
 }
+/** What a landing or a jump was made on. */
+export interface Ground { soft: number; crust: number; coral: number; wet: number }
+const DRY: Ground = { soft: 0, crust: 0, coral: 0, wet: 0 };
 
 export class Sound {
   ctx: AudioContext | OfflineAudioContext | null = null;
@@ -34,7 +45,9 @@ export class Sound {
   private wet!: GainNode;
   private echo!: DelayNode;
   private noise!: AudioBuffer;
-  private loops: Record<"windL" | "windR" | "whistle" | "sand" | "spray" | "water" | "rail" | "cloth" | "storm" | "leaves", { g: GainNode; f: BiquadFilterNode }> = {} as never;
+  /** Scattered ticks, for anything brittle. */
+  private grit!: AudioBuffer;
+  private loops: Record<"windL" | "windR" | "whistle" | "sand" | "spray" | "water" | "rail" | "cloth" | "storm" | "leaves" | "crust" | "coral" | "song" | "beside", { g: GainNode; f: BiquadFilterNode; p: StereoPannerNode; s: AudioBufferSourceNode }> = {} as never;
   private railLfo!: OscillatorNode;
   private padF!: BiquadFilterNode;
   private mood: MoodKey = "dusk";
@@ -94,18 +107,26 @@ export class Sound {
     // Crossfade the seam so the loop never ticks.
     for (let i = 0; i < 4000; i++) { const k = i / 4000; nd[i] = nd[i] * k + nd[nd.length - 4000 + i] * (1 - k); }
 
-    const loop = (type: BiquadFilterType, f: number, q: number, pan: number, rate = 1, dest: AudioNode = this.fx) => {
+    this.grit = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate);
+    const gd = this.grit.getChannelData(0);
+    for (let i = 0; i < 1500; i++) {
+      const at = Math.floor(rr() * (gd.length - 200)), a = rr() ** 3 * (rr() < 0.5 ? -1 : 1), n = 12 + Math.floor(rr() * 60);
+      for (let k = 0; k < n; k++) gd[at + k] += a * (1 - k / n) ** 2 * (k % 5 < 2 ? 1 : -0.6);
+    }
+
+    const loop = (type: BiquadFilterType, f: number, q: number, pan: number, rate = 1, dest: AudioNode = this.fx, from = this.noise) => {
       const s = ctx.createBufferSource(), fl = ctx.createBiquadFilter(), gn = ctx.createGain(), p = ctx.createStereoPanner();
-      s.buffer = this.noise; s.loop = true; s.loopEnd = 4 - 4000 / ctx.sampleRate; s.playbackRate.value = rate;
+      s.buffer = from; s.loop = true; if (from === this.noise) s.loopEnd = 4 - 4000 / ctx.sampleRate; s.playbackRate.value = rate;
       fl.type = type; fl.frequency.value = f; fl.Q.value = q; gn.gain.value = 0; p.pan.value = pan;
       s.connect(fl); fl.connect(gn); gn.connect(p); p.connect(dest);
       s.start(0, this.r() * 3);
-      return { g: gn, f: fl };
+      return { g: gn, f: fl, p, s };
     };
     this.loops = {
       windL: loop("lowpass", 400, 0.4, -0.75, 0.9), windR: loop("lowpass", 430, 0.4, 0.75, 1.07), whistle: loop("bandpass", 900, 7, 0.1, 1),
       sand: loop("bandpass", 1500, 0.6, 0, 1.6), spray: loop("highpass", 3400, 0.5, 0, 2), water: loop("bandpass", 520, 0.9, 0, 0.8),
       rail: loop("bandpass", 760, 3.2, 0, 1.4), cloth: loop("lowpass", 300, 1, 0, 0.7), storm: loop("lowpass", 190, 0.7, 0, 0.6), leaves: loop("bandpass", 2600, 0.8, 0, 1.2),
+      crust: loop("highpass", 2400, 0.6, 0, 1, this.fx, this.grit), coral: loop("bandpass", 620, 1.6, 0, 0.5, this.fx, this.grit), song: loop("bandpass", 220, 26, 0, 1), beside: loop("bandpass", 1700, 0.7, 0, 1.5),
     };
     // Vertebrae pass under the board as a purr.
     this.railLfo = ctx.createOscillator();
@@ -147,9 +168,16 @@ export class Sound {
     set(L.windL.g.gain, w, 0.15); set(L.windR.g.gain, w, 0.15);
     set(L.windL.f.frequency, 260 + 1100 * v ** 1.4 + air * 380, 0.2); set(L.windR.f.frequency, 290 + 1180 * v ** 1.4 + air * 330, 0.2);
     set(L.whistle.g.gain, (smooth(0.55, 1, v) * 0.03 + air * 0.018 * v + s.dust * 0.03) * this.idle, 0.2); set(L.whistle.f.frequency, 620 + 700 * v + Math.sin(t * 0.7) * 90, 0.3);
-    const cut = sat(s.slip + s.brake * 0.6);
-    set(L.sand.g.gain, ground * dry * smooth(1, 20, s.speed) * (0.042 + 0.15 * cut) * this.idle, 0.05); set(L.sand.f.frequency, 900 + 1500 * v - 420 * cut, 0.08);
-    set(L.spray.g.gain, ground * dry * smooth(6, 26, s.speed) * (0.006 + 0.075 * cut ** 1.5) * this.idle, 0.05);
+    const cut = sat(s.slip + s.brake * 0.6), hard = Math.max(s.crust, s.coral), voice = 1 - 0.3 * s.size, roll = ground * dry * smooth(1, 20, s.speed) * this.idle;
+    // Soft sand is a low plough, salt a bright skitter, coral a rattle. The board's length sets how deep any of it sounds.
+    set(L.sand.g.gain, roll * (0.05 + 0.15 * cut) * (1 + 0.7 * s.soft - 0.35 * hard), 0.05); set(L.sand.f.frequency, (900 + 1500 * v - 420 * cut) * voice * (1 - 0.42 * s.soft + 0.35 * s.crust), 0.08);
+    set(L.spray.g.gain, ground * dry * smooth(6, 26, s.speed) * (0.006 + 0.075 * cut ** 1.5) * (1 - 0.6 * hard) * this.idle, 0.05);
+    set(L.crust.g.gain, roll * s.crust * (0.36 + 0.46 * cut), 0.06); set(L.crust.s.playbackRate, 0.5 + 1.1 * v, 0.1);
+    set(L.coral.g.gain, roll * s.coral * (6 + 3.5 * cut), 0.06); set(L.coral.s.playbackRate, (0.32 + 0.75 * v) * voice, 0.1);
+    // Dunes sing when an edge is held through them. This one sings in key.
+    const held = ground * dry * smooth(0.35, 0.95, s.lean) * smooth(12, 34, s.speed) * (1 - 0.7 * s.slip) * (1 - hard);
+    set(L.song.g.gain, held * (0.22 + 0.3 * s.flow) * this.idle, 0.22); set(L.song.f.frequency, hz(this.note(s.size > 0.3 ? 0 : s.size < -0.3 ? 4 : 2, 0)) * (1 + 0.03 * v), 0.12);
+    set(L.beside.g.gain, s.beside * 0.12 * this.idle, 0.1); set(L.beside.p.pan, clamp(s.side, -1, 1), 0.1);
     set(L.water.g.gain, ground * s.wet * smooth(1, 20, s.speed) * (0.14 + 0.18 * cut) * this.idle, 0.07); set(L.water.f.frequency, 360 + 520 * v + Math.sin(t * 9) * 60, 0.05);
     const rail = s.mode === "rail" ? 1 : 0;
     set(L.rail.g.gain, rail * 0.10, 0.03); set(this.railDepth.gain, rail * 0.09, 0.03); set(this.railLfo.frequency, clamp(s.speed / 0.98, 8, 48), 0.05);
@@ -264,16 +292,36 @@ export class Sound {
   }
   private go(f: (t: number) => void) { const c = this.ctx; if (c && c.state !== "closed" && !(c instanceof AudioContext && c.state !== "running")) f(c.currentTime + 0.005); }
 
-  jump(power: number, crest: boolean) {
-    this.go((t) => { this.hiss(t, 0.22 + power * 0.14, 700, 2600, 0.22 + power * 0.18, "bandpass", 0.7, 0.012); if (crest) this.pluck(this.note(7, 1), t, 0.10, 0.1, 0.6, "fx"); });
-  }
-  land(impact: number, clean: boolean, pan = 0, vol = 1) {
+  jump(power: number, crest: boolean, on: Ground = DRY, size = 0) {
     this.go((t) => {
-      const k = sat(impact / 20) * vol, g = this.env(t, 0.14 + 0.5 * k, 0.004, 0.22 + 0.16 * k, [this.fx], pan), o = this.osc("sine", 120, t, 0.45, g);
-      o.frequency.exponentialRampToValueAtTime(42, t + 0.14);
-      this.hiss(t, 0.28 + k * 0.35, 1900, 480, (0.18 + 0.36 * k) * vol, "bandpass", 0.5, 0.006, pan);
+      const k = (1 - 0.35 * on.soft + 0.3 * on.crust) * (1 - 0.18 * size);
+      this.hiss(t, 0.22 + power * 0.14, 700 * k, 2600 * k, 0.22 + power * 0.18, "bandpass", 0.7, 0.012);
+      this.under(t, on, 0.35 + 0.3 * power, 0, 1);
+      // A light board snaps off the sand, a long one heaves.
+      const o = this.osc("sine", 150 * (1 - 0.3 * size), t, 0.2, this.env(t, 0.10 + 0.12 * power, 0.004, 0.12, [this.fx])); o.frequency.exponentialRampToValueAtTime(230 * (1 - 0.3 * size), t + 0.1);
+      if (crest) this.pluck(this.note(7, 1), t, 0.10, 0.1, 0.6, "fx");
+    });
+  }
+  land(impact: number, clean: boolean, pan = 0, vol = 1, on: Ground = DRY, weight = 0) {
+    this.go((t) => {
+      const k = sat(impact / 20) * vol, deep = 1 - 0.2 * weight, g = this.env(t, (0.14 + 0.5 * k) * (1 - 0.25 * on.soft), 0.004, 0.22 + 0.16 * k + 0.1 * on.soft, [this.fx], pan), o = this.osc("sine", 120 * deep, t, 0.6, g);
+      o.frequency.exponentialRampToValueAtTime(42 * deep, t + 0.14);
+      this.hiss(t, 0.28 + k * 0.35 + 0.25 * on.soft, 1900 * (1 - 0.4 * on.soft), 480 * (1 - 0.3 * on.soft), (0.18 + 0.36 * k) * vol * (1 - 0.5 * on.wet), "bandpass", 0.5, 0.006, pan);
+      this.under(t, on, (0.4 + 0.8 * k) * vol, pan, 1 + k);
       if (clean && impact > 5) this.pluck(this.note(3, 1), t + 0.03, 0.07 * vol, pan, 0.4, "fx");
     });
+  }
+  /** What the ground itself says when a board hits it: salt cracks, coral knocks, water splashes. */
+  private under(t: number, on: Ground, vel: number, pan: number, long: number) {
+    const ctx = this.ctx!;
+    if (on.crust > 0.2) {
+      const s = ctx.createBufferSource(), f = ctx.createBiquadFilter();
+      s.buffer = this.grit; s.playbackRate.value = 1.3; f.type = "highpass"; f.frequency.value = 1700;
+      s.connect(f); f.connect(this.env(t, 0.5 * vel * on.crust, 0.003, 0.2 * long, [this.fx, this.send(this.wet, 0.15)], pan));
+      s.start(t, this.r() * 2); s.stop(t + 0.7);
+    }
+    if (on.coral > 0.2) for (let i = 0; i < 3; i++) { const at = t + i * (0.03 + 0.03 * this.r()); this.osc("triangle", 380 + 420 * this.r(), at, 0.1, this.env(at, 0.17 * vel * on.coral, 0.002, 0.05, [this.fx, this.send(this.wet, 0.3)], pan + (this.r() - 0.5) * 0.5)); }
+    if (on.wet > 0.2) { this.hiss(t, 0.3 * long, 2600, 700, 0.34 * vel * on.wet, "bandpass", 0.6, 0.02, pan, 0.4); this.hiss(t + 0.05, 0.4 * long, 420, 900, 0.22 * vel * on.wet, "bandpass", 1.6, 0.05, pan, 0.4); }
   }
   trick(n: number) { this.go((t) => { for (let i = 0; i < Math.min(5, 1 + n); i++) this.pluck(this.note(5 + i * 2, 1), t + 0.05 + i * 0.075, 0.11, (i % 2 ? 0.4 : -0.4), 0.9, "fx"); }); }
   tumble() { this.go((t) => { for (let i = 0; i < 4; i++) { this.hiss(t + i * 0.17, 0.26, 1300 - i * 180, 340, 0.34 - i * 0.06, "bandpass", 0.5, 0.008); const o = this.osc("sine", 100 - i * 12, t + i * 0.17, 0.25, this.env(t + i * 0.17, 0.32 - i * 0.06, 0.004, 0.18, [this.fx])); o.frequency.exponentialRampToValueAtTime(40, t + i * 0.17 + 0.12); } }); }

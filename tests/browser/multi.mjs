@@ -1,6 +1,7 @@
 /**
  * Two real browser clients in one room: join by link, watch each other move under added latency, call, light a
- * lamp together, race, drop the line, come back. Needs the dev (or production) server running.
+ * lamp together, race, drop the line, come back, change clothes. Needs the dev (or production) server running.
+ * ONLY=together runs one part.
  */
 import { launch, watch } from "./browser.mjs";
 const URL0 = process.env.URL ?? "http://localhost:5173", out = process.argv[2];
@@ -101,7 +102,7 @@ const together = async () => {
   ok("both on the line", await until(A, () => ebb.race?.riders.length === 2));
   ok("held until go", await until(B, () => ebb.held, null, 12000));
   if (out) { await B.waitForTimeout(700); await B.screenshot({ path: `${out}/line.png` }); }
-  ok("released together", await until(B, () => !ebb.held && ebb.body.speed > 5, null, 6000));
+  ok("released together", await until(B, () => !ebb.held && ebb.body.speed > 5, null, 6000), JSON.stringify(await B.evaluate(() => ({ held: ebb.held, speed: +ebb.body.speed.toFixed(1), mode: ebb.body.mode, past: +(ebb.session.clock - ebb.race?.go).toFixed(1) }))));
   await Promise.all([A, B].map((p, i) => p.evaluate((i) => setTimeout(() => ebb.debug.go(ebb.race.to[0], ebb.race.to[1] + 90, 0, 24), 300 + i * 900), i)));
   ok("both finish, in order", await until(B, () => ebb.race?.results.length === 2, null, 9000), JSON.stringify(await B.evaluate(() => ebb.race?.results.map((r) => +r.time.toFixed(2)))));
 };
@@ -125,8 +126,38 @@ const dropping = async () => {
   ok("leaving is noticed", await until(A, () => { const f = [...ebb.friends.all.values()][0]; return !f || f.info.away; }));
 };
 
-// Separate rooms, so they can run side by side.
-await Promise.all([joining(), together(), dropping()]);
+/** What someone chooses is what everyone else sees. */
+const dressing = async () => {
+  const { A, B, link } = await pair();
+  const seen = (p, rider, board, paint) => until(p, ([r, b, c]) => { const f = [...ebb.friends.all.values()].find((x) => x.info.name === "Ben"); return f?.model.def.id === r && f.model.deck.id === b && f.model.paint === c && f.info.rider === r; }, [rider, board, paint], 5000);
+  ok("everyone starts as they came", await seen(A, "oru", "drift", 0));
+  await B.keyboard.press("Escape");
+  await B.getByRole("button", { name: "Rider and board" }).click();
+  await B.getByRole("button", { name: /^Nacre/ }).click();
+  await B.getByRole("tab", { name: "Board" }).click();
+  await B.getByRole("button", { name: /^Marlin/ }).click();
+  await B.getByRole("button", { name: "Deep paint" }).click();
+  ok("a new rider, board and paint reach friends as they are tried on", await seen(A, "nacre", "marlin", 1));
+  const [tune, want] = await B.evaluate(() => [ebb.body.tune.drag, ebb.body.tune.grip]);
+  ok("and change the ride itself", tune < 0.95 * (await A.evaluate(() => ebb.body.tune.drag)) || want !== (await A.evaluate(() => ebb.body.tune.grip)), `drag ${tune.toFixed(5)}`);
+  await B.getByRole("button", { name: "Ride as Nacre" }).click();
+  await B.getByRole("button", { name: "Rider and board" }).click();
+  await B.getByRole("button", { name: /^Still/ }).click();
+  await B.waitForTimeout(900);
+  ok("someone not yet met cannot be worn in company", (await seen(A, "nacre", "marlin", 1)) && (await B.getByRole("button", { name: "Not yet" }).isDisabled()));
+  await B.keyboard.press("Escape");
+  await B.waitForTimeout(400);
+  ok("backing out keeps the last choice", await B.evaluate(() => ebb.model.def.id === "nacre" && ebb.model.deck.id === "marlin"));
+  const C = await open("cy", link, "Cy");
+  await C.getByRole("button", { name: `Join ${link.slice(3)}` }).click();
+  ok("someone arriving later sees it too", await seen(C, "nacre", "marlin", 1));
+  if (out) { await B.keyboard.press("Escape"); await B.evaluate(() => { ebb.auto = true; }); await C.evaluate(() => { ebb.auto = true; }); await C.waitForTimeout(1500); await C.evaluate(() => { ebb.auto = false; ebb.home(); }); await C.waitForTimeout(1800); await C.screenshot({ path: `${out}/dressed.png` }); }
+};
+
+// Separate rooms, so they can run side by side. The last one waits, so as not to crowd the timing checks.
+const only = process.env.ONLY, run = (f) => (only && f.name !== only ? null : f());
+await Promise.all([joining, together, dropping].map(run));
+await run(dressing);
 console.log(log.filter((l) => !/WebSocket/.test(l)).slice(0, 8).join("\n") || "no console problems");
 console.log(`${results.filter(Boolean).length}/${results.length} passed`);
 await b.close();

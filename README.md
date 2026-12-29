@@ -46,14 +46,46 @@ npm run bots -- MORELA 5
 
 One button does most of it. Holding makes you heavy: you gain speed downhill and lose it uphill, so press on the way down and let go at the lip.
 
+## Riders and boards
+
+![Choosing Tamsin and a short board](docs/img/choose.jpg)
+
+Six riders and seven boards, chosen separately, each board in four finishes. Whatever you pick is remembered, and friends see it at once.
+
+| Rider | Rides like | Gift |
+|---|---|---|
+| **Oru** | An all-rounder | Back on their feet in half the time |
+| **Ibbe** | A racer | Riding fast fills their flow by itself |
+| **Tamsin** | A high flyer | Her sail drinks a third less flow |
+| **Nacre** | A carver | Carving feeds them twice the flow |
+| **Bram** | A cruiser | Hits barely slow him |
+| **Still** | A trickster, for 120 sea glass | Landed tricks give a third more flow |
+
+| Board | For | Happiest on |
+|---|---|---|
+| **Driftwood** | Anything | Anything |
+| **Longshore** | Long lines and soft landings | Soft sand, salt |
+| **Sprat** | Spins and quick turns | Salt, coral |
+| **Marlin** | Outright speed | Salt |
+| **Limpet** | Grip on rough ground | Coral |
+| **Manta** (60 sea glass) | Floating over deep sand | Soft sand |
+| **Seaglass** (180 sea glass) | Sliding | Wet sand and the tide |
+
+Every rider spends the same number of points, and so does every board, so a strength is always paid for somewhere. The two also affect each other. A heavy rider bends a long board that a light one cannot, and a light rider floats where a heavy one ploughs. The bars on the screen are read back from the same numbers the physics rides on.
+
+![A hard carve leaves a groove and throws sand](docs/img/carve.jpg)
+
 ## What is out there
 
 - **Lighthouses.** One roughly every 1.4 km. Ride to one to wake it. If a second rider arrives within 14 seconds, it becomes a chorus: you both ride away at full flow, and the sky rays come down to fly beside you.
 - **Whale ribs** ring as you pass through, in tune with the music. **Spines** can be ridden like rails.
-- **Moon jellies** bounce you. **Sea glass** lines good routes and unlocks three more riders.
+- **Moon jellies** bounce you. **Sea glass** lines good routes and unlocks a rider and two boards.
 - **The ghost tide.** At night the sea comes back, and you can ride on it.
 - **Drafting.** Ride in a friend's wake and you go faster than either of you could alone.
-- Sandstorms, sky rays, coral arches, wrecks, bell buoys, and a day that lasts 14 minutes.
+- **The ground changes.** Soft sand, salt crust, coral and wet sand each sound, spray and ride differently.
+- **Dust devils** wander the warm hours. Ride through one and it lifts you.
+- **Things people left:** half-buried villages, a diver's helmet, strings of pennants to weave through.
+- Sandstorms, sky rays, coral arches, sea fans, wrecks, bell buoys, dune grass, and a day that lasts 14 minutes.
 
 ## Rooms
 
@@ -70,12 +102,15 @@ If someone loses signal they fade out and keep their seat for 60 seconds. When t
 | Command | What it checks |
 |---|---|
 | `npm test` | Terrain, rooms and reconnection, then how the ride feels on six seeds |
+| `npm run test:balance` | Every rider on every board down the same dunes: no pairing may beat another at everything |
 | `npm run typecheck` | Types |
 | `npm run test:build` | The production server, including broken and hostile requests (run `npm run build` first) |
-| `npm run test:rooms` | Several real browsers sharing rooms: joining, motion, races, signal loss |
+| `npm run test:rooms` | Several real browsers sharing rooms: joining, motion, races, signal loss, changing rider and board |
+| `npm run test:pairs` | Every rider, board and finish in the real game |
+| `npm run test:gpu` | What a frame costs the graphics chip at each quality setting |
 | `npm run test:parity` | That the GPU's dunes match the ones the physics rides on |
 
-The last two need `npm run dev` running and Google Chrome installed.
+The last four need `npm run dev` running and Google Chrome installed.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works, and where to change things
 - [docs/DECISIONS.md](docs/DECISIONS.md): why this stack, including every library that was considered

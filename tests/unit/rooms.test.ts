@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
 import { attachGameServer, Rooms } from "../../server/rooms.ts";
-import { cleanName, KIND_MOTION, makeCode, MOTION_BYTES, newMotion, readMotion, type ServerMsg, validCode, writeMotion } from "../../shared/protocol.ts";
+import { cleanName, KIND_MOTION, makeCode, MOTION_BYTES, newMotion, PROTOCOL, readMotion, type ServerMsg, validCode, writeMotion } from "../../shared/protocol.ts";
 
 const boot = async (grace = 60_000) => {
   const http = createServer(), rooms = attachGameServer(http, new Rooms(Date.now, grace));
@@ -16,7 +16,7 @@ const boot = async (grace = 60_000) => {
     socks.push(ws);
     ws.on("message", (d: Buffer, b: boolean) => { if (b) bin.push(d); else inbox.push(JSON.parse(d.toString())); waiters.splice(0).forEach((f) => f()); });
     await new Promise((r) => ws.on("open", r));
-    ws.send(JSON.stringify({ t: "hello", v: 1, name: "T", rider: "oru", ...hello }));
+    ws.send(JSON.stringify({ t: "hello", v: PROTOCOL, name: "T", rider: "oru", board: "drift", paint: 0, ...hello }));
     const wait = async <K extends ServerMsg["t"]>(t: K, pred: (m: Extract<ServerMsg, { t: K }>) => boolean = () => true): Promise<Extract<ServerMsg, { t: K }>> => {
       const end = Date.now() + 2500;
       for (;;) {

@@ -1,5 +1,5 @@
 /** The game itself: one rider, their friends, and everything that happens when they meet the desert. */
-import { Quaternion, Vector3 } from "three";
+import { Quaternion, Vector2, Vector3 } from "three";
 import { CHORUS_WINDOW, cleanName, makeCode, newMotion, RACE_LIMIT, type RaceInfo, SEND_HZ, type ServerMsg, START_CLOCK, validCode } from "../../shared/protocol.ts";
 import { Sound } from "../audio/audio.ts";
 import { type Action, Input } from "../core/input.ts";
@@ -7,20 +7,25 @@ import { clamp, damp, hashString, lerp, sat, smooth } from "../core/math.ts";
 import { detect, type QualitySetting } from "../core/quality.ts";
 import { persist, save } from "../core/save.ts";
 import { type Profile, Session, type Status } from "../net/session.ts";
-import { Autopilot, Body, type RiderEvent, STEP } from "../rider/body.ts";
+import { Autopilot, Body, type RiderEvent, STEP, underfoot } from "../rider/body.ts";
+import { BOARDS, boardById, paintOf } from "../rider/boards.ts";
 import { CAST, riderById } from "../rider/cast.ts";
-import { RideFx } from "../rider/fx.ts";
+import { type Footing, RideFx } from "../rider/fx.ts";
 import { RiderModel, type RiderState } from "../rider/model.ts";
-import { Wake } from "../rider/wake.ts";
+import { type Loadout, tuneFor } from "../rider/loadout.ts";
+import { BoardStand } from "../rider/stand.ts";
+import { cutOf, Wake } from "../rider/wake.ts";
+import { U } from "../gfx/shared.ts";
 import { type Mark, type Screen, Ui } from "../ui/ui.ts";
 import { type LightView, SeaGlass } from "../world/life.ts";
 import { type Gate, LIGHT_DZ, type Place, type Shard } from "../world/places.ts";
 import { type Friend, Friends, project, range } from "./friends.ts";
 import { Hints } from "./hints.ts";
+import { Portraits } from "./portraits.ts";
 import { Stage } from "./stage.ts";
 
 interface Light { id: number; key: string; name: string; x: number; y: number; z: number; litAt: number; by: number; chorus: number }
-const LIGHT_REACH = 58;
+const LIGHT_REACH = 58, UP = new Vector3(0, 1, 0);
 const NUMBER = ["", "", "Double ", "Triple ", "Quadruple "];
 
 /** The rider as drawn: physics runs at 120 Hz, the screen does not, so positions are blended between steps. */
@@ -82,8 +87,18 @@ export class Game {
   private raceEnd = 0;
   private bias = 0;
   private kelp = 0;
+  /** Fresh from a landing: the groove starts as a crater. */
+  private thud = 0;
   private storeT = 0;
+  private grit = 0;
   private placed = false;
+  /** The choosing screen: a board stood on its tail, pictures of everyone, a hop on request, and where to stand. */
+  private stand = new BoardStand();
+  private portraits = new Portraits((k, id, c) => this.ui.picker.picture(k, id, c));
+  private hop = 0;
+  private asked = false;
+  private fresh = 0;
+  private room = new Vector2();
   private announced = 0;
   private v = new Vector3();
   frames = 0;
@@ -97,13 +112,20 @@ export class Game {
     this.ui = new Ui(root, {
       ride: () => this.ride(), host: () => this.host(), join: (c) => this.join(c), leaveRoom: () => this.leaveRoom(), resume: () => this.ride(), quit: () => this.quit(),
       goFriend: () => this.home(), race: () => this.startRace(), raceJoin: () => { if (this.race) this.session.send({ t: "raceIn", id: this.race.id }); }, call: () => this.call(), menu: () => this.menu(),
-      rider: (id) => this.setRider(id), name: (n) => { save.name = n; persist(); this.session.look(this.profile); },
+      pick: {
+        wear: (l) => this.wear(l), hop: () => this.leap(), pictures: () => this.portraits.want(save.rider, save.paints), repaint: (b, p) => this.portraits.again(b, p),
+        frame: (tab, x, y, w, h) => { const e = this.stage.eye; if (tab === "board" !== (e.subject === 1)) e.face(); e.subject = tab === "board" ? 1 : 0; e.roomW = Math.max(0.2, w); e.roomH = Math.max(0.2, h); this.room.set(x * 2 - 1, 1 - y * 2); },
+      },
+      name: (n) => { save.name = n; persist(); this.session.look(this.profile); },
       volumes: () => this.volumes(), quality: (q) => this.setQuality(q), tick: (up) => this.sound.tick(up),
     });
     this.input = new Input(canvas);
     this.input.onAction = (a) => this.action(a);
     this.input.onLook = (x, y) => this.stage.eye.look(x, y);
     this.input.onDevice = (d) => this.ui.setDevice(d);
+    this.input.onTurn = (x, y) => this.stage.eye.handle(x, y);
+    this.input.onZoom = (k) => this.stage.eye.nearer(k);
+    this.input.onTap = () => this.leap();
     this.ui.setDevice(this.input.device);
     this.friends = new Friends(this.stage, this.sound);
     this.session = new Session({
@@ -112,14 +134,16 @@ export class Game {
     });
     this.hints = new Hints(this.ui);
 
-    const def = riderById(save.rider);
-    this.body = new Body(this.stage.world);
+    const def = riderById(save.rider), board = boardById(save.board), paint = save.paints[board.id] ?? 0, wake = paintOf(board, paint).wake;
+    this.body = new Body(this.stage.world, tuneFor(def.id, board.id));
     this.body.obstacles = this.stage.places;
     this.view = new View(this.body);
-    this.model = new RiderModel(def);
-    this.wake = new Wake(def.wake);
-    this.fx = new RideFx(def.wake);
-    this.stage.scene.add(this.model.root, this.wake.mesh);
+    this.model = new RiderModel(def, board, paint);
+    this.wake = new Wake(board.trail, wake);
+    this.fx = new RideFx(wake);
+    this.stand.root.visible = false;
+    this.stage.scene.add(this.model.root, this.wake.mesh, this.stand.root);
+    this.stage.places.onDevil = () => { this.whirl = true; this.sound.sail(true); this.sound.gate(); };
     this.stage.places.onJelly = () => { this.sound.jelly(); this.fx.sparks(this.view.x - this.stage.ox, this.view.y - this.stage.oy, this.view.z - this.stage.oz, 26, 6, this.stage.ps, [0.5, 1, 0.9]); };
     this.stage.air(this.session.clock);
     this.begin();
@@ -133,7 +157,7 @@ export class Game {
 
   get playing() { return this.ui.screen === "ride"; }
   get live() { return this.session.status !== "solo"; }
-  get profile(): Profile { return { name: cleanName(save.name), rider: this.model.def.id }; }
+  get profile(): Profile { return { name: cleanName(save.name), rider: this.model.def.id, board: this.model.deck.id, paint: this.model.paint }; }
   private volumes() { this.sound.setVolumes(save.music, save.effects, save.muted); }
   private setQuality(q: QualitySetting) { this.stage.setQuality(q === "auto" ? detect(this.stage.gl.getContext() as WebGL2RenderingContext) : q); }
 
@@ -166,17 +190,21 @@ export class Game {
     else if (a === "race") this.startRace();
     else this.ui.toggleHud();
   }
-  private setRider(id: string) {
-    const locked = save.glass < riderById(id).cost;
-    if (this.model.def.id !== id) {
-      const def = riderById(id);
-      this.model.dispose();
-      this.model = new RiderModel(def);
+  /** Puts on a rider and a board. Anything not yet earned can be looked at, but not ridden or shown to friends. */
+  private wear(l: Loadout) {
+    const r = riderById(l.rider), b = boardById(l.board), m = this.model, wake = paintOf(b, l.paint).wake;
+    if (m.def !== r) {
+      m.dispose();
+      this.model = new RiderModel(r, b, l.paint);
       this.stage.scene.add(this.model.root);
-      this.wake.setColor(def.wake); this.fx.setColor(def.wake);
-      this.sound.call(def.call, 0, 0.6);
-    }
-    if (!locked) this.session.look({ name: cleanName(save.name), rider: id });
+      this.sound.call(r.call, 0, 0.6);
+    } else if (m.deck !== b || m.paint !== l.paint) m.setBoard(b, l.paint);
+    else return;
+    this.wake.set(b.trail, wake); this.fx.setColor(wake);
+    this.fresh = 1;
+    if (save.glass < r.cost || save.glass < b.cost) return;
+    this.body.tune = tuneFor(r.id, b.id);
+    this.session.look(this.profile);
   }
 
   // -- rooms --------------------------------------------------------------------------------------------------------
@@ -457,8 +485,8 @@ export class Game {
     const S = this.stage;
     this.fx.sparks(s.x - S.ox, s.y - S.oy, s.z - S.oz, 7, 4, S.ps, SeaGlass.color(s.run));
     this.ui.glass(save.glass);
-    const got = CAST.find((c) => c.cost === save.glass);
-    if (got) { this.ui.placeName(got.name, "Will ride with you now"); this.sound.chorus(); }
+    const rider = CAST.find((c) => c.cost === save.glass), board = BOARDS.find((c) => c.cost === save.glass);
+    if (rider || board) { this.ui.placeName((rider ?? board)!.name, rider ? "Will ride with you now" : "A new board is yours"); this.sound.chorus(); }
   };
 
   private passGates(dt: number) {
@@ -477,7 +505,14 @@ export class Game {
           b.addFlow(0.03);
           this.fx.sparks(b.x - S.ox + g.nz * 2, b.y - S.oy + 2.5, b.z - S.oz - g.nx * 2, 6, 3, S.ps, [0.55, 1, 0.9]);
           if (this.ribs === p.gates.length && this.playing) { this.ui.trick("Played the whole whale"); b.addFlow(0.25); this.sound.trick(4); }
-        } else { this.sound.gate(); b.addFlow(0.14); if (this.playing) this.ui.trick(p.kind === "wreck" ? "Through the hull" : "Through the arch"); }
+        } else if (p.kind === "pennants") {
+          this.sound.rib(g.i + 3, g.i % 2 ? 0.4 : -0.4);
+          this.ribs++; this.ribsT = 3.2;
+          b.addFlow(0.06);
+          this.fx.sparks(g.x - S.ox, g.y - S.oy + 3.9, g.z - S.oz, 5, 2.5, S.ps, [1, 0.62, 0.4]);
+          if (this.ribs === p.gates.length && this.playing) { this.ui.trick("Threaded every flag"); b.addFlow(0.3); this.sound.trick(5); }
+          else if (this.ribs > 2 && this.playing) this.ui.trick(`${this.ribs} flags`);
+        } else { this.sound.gate(); b.addFlow(0.14); if (this.playing) this.ui.trick(p.kind === "wreck" ? "Through the hull" : p.kind === "village" ? "Down the old street" : "Through the arch"); }
       }
       if (p.kind === "buoy" && Math.hypot(p.x - b.x, p.z - b.z) < 6.5 && b.y - p.y < 7 && S.time - (this.bellT.get(p.id) ?? -9) > 1.5) {
         this.bellT.set(p.id, S.time);
@@ -503,12 +538,14 @@ export class Game {
   private onEvent(e: RiderEvent) {
     const S = this.stage, b = this.body, x = b.x - S.ox, y = b.y - S.oy, z = b.z - S.oz, q = S.quality.spray;
     if (this.playing) this.hints.event(e);
+    underfoot(b.ground, this.foot); this.foot.wet = b.wet;
     switch (e.t) {
-      case "jump": this.sound.jump(e.power, e.crest); this.fx.burst(x, y, z, b.vx, b.vz, 0.15 + e.power * 0.25, S.ps, q); break;
-      case "land": {
-        this.sound.land(e.impact, e.clean);
-        this.fx.burst(x, y, z, b.vx, b.vz, Math.min(1, e.impact / 20), S.ps, q);
-        S.eye.bump(clamp((e.impact - 5) / 22, 0, 0.8));
+      case "jump": this.sound.jump(e.power, e.crest, this.foot, this.model.deck.size); S.eye.kick(14 + 22 * e.power); this.fx.burst(x, y, z, b.vx, b.vz, 0.15 + e.power * 0.25, this.foot, S.ps, q); break;
+      case "land": { this.asked = false;
+        this.sound.land(e.impact, e.clean, 0, 1, this.foot, this.model.def.weight);
+        this.thud = Math.min(1, e.impact / 18);
+        this.fx.burst(x, y, z, b.vx, b.vz, Math.min(1, e.impact / 20), this.foot, S.ps, q);
+        S.eye.bump(clamp((e.impact - 5) / 22, 0, 0.8)); S.eye.kick(e.clean ? 16 : -clamp(e.impact * 1.4, 0, 26));
         const n = e.flips + e.spins;
         if (n > 0) {
           this.sound.trick(Math.ceil(n) + (e.clean ? 1 : 0));
@@ -521,10 +558,10 @@ export class Game {
         if (e.clean && n > 0) this.fx.sparks(x, y + 0.2, z, 12 + n * 6, 5, S.ps);
         break;
       }
-      case "tumble": this.sound.tumble(); this.fx.burst(x, y, z, b.vx, b.vz, 0.8, S.ps, q); S.eye.bump(0.9); break;
-      case "recover": this.fx.burst(x, y, z, b.vx, b.vz, 0.2, S.ps, q); break;
+      case "tumble": this.asked = false; this.sound.tumble(); this.fx.burst(x, y, z, b.vx, b.vz, 0.8, this.foot, S.ps, q); S.eye.bump(0.9); break;
+      case "recover": this.fx.burst(x, y, z, b.vx, b.vz, 0.2, this.foot, S.ps, q); break;
       case "rail": if (!e.on) { if (e.time > 1) { this.say("Rode the spine"); this.sound.trick(2); b.addFlow(0.1); } } else this.sound.land(6, true); break;
-      case "bounce": this.say("Moon hop"); break;
+      case "bounce": this.say(this.whirl ? "Rode the wind up" : "Moon hop"); this.whirl = false; break;
       case "sail": this.sound.sail(e.open); break;
       case "bump": if (e.speed > 4) { this.sound.land(e.speed, false); S.eye.bump(0.3); } break;
     }
@@ -533,7 +570,14 @@ export class Game {
 
   /** Sand smoking off the crests ahead, so wind is something you can see. */
   private spindrift(dt: number) {
-    const S = this.stage, b = this.body, w = S.weather.wind;
+    const S = this.stage, b = this.body, w = S.weather.wind, dust = S.weather.dust;
+    // In a storm the air itself has grain: streaks close to the lens.
+    this.grit += dt * dust * 220 * S.quality.spray;
+    while (this.grit > 1) {
+      this.grit--;
+      const a = S.eye.yaw + (Math.random() - 0.5) * 2, d = 3 + Math.random() ** 2 * 34, x = b.x + b.vx * 0.3 + Math.sin(a) * d, z = b.z + b.vz * 0.3 - Math.cos(a) * d;
+      S.ps.emit({ x: x - S.ox + 7, y: S.world.height(x, z) - S.oy + 0.2 + Math.random() * 5, z: z - S.oz + 6, vx: -(9 + 9 * Math.random()), vy: Math.random() * 2 - 0.8, vz: -(12 + 14 * Math.random()), life: 0.9 + Math.random() * 0.7, size: 0.03, alpha: 0.85, drag: 0.2 });
+    }
     this.bias += dt * (10 + 40 * w) * S.quality.spray;
     while (this.bias > 1) {
       this.bias--;
@@ -552,9 +596,12 @@ export class Game {
     v.q.slerpQuaternions(p.q, b.q, k);
   }
 
+  /** On the choosing screen a rider only shows off when asked. Otherwise they would be upside down half the time. */
+  private leap() { this.hop = 0.5; this.asked = true; }
+
   private simulate(dt: number) {
     const b = this.body, calm = !this.playing && !this.auto;
-    this.pilot.skill = this.auto ? 1 : this.ui.screen === "riders" ? 0 : this.ui.screen === "title" ? 0.5 : 0;
+    this.pilot.skill = this.auto ? 1 : this.ui.screen === "riders" ? (b.mode === "air" && this.asked ? 1 : 0) : this.ui.screen === "title" ? 0.5 : 0;
     this.pilot.targetX = this.next && !this.auto ? this.next.x + 90 : this.next ? this.next.x : null;
     const inp = this.input.update(b.mode === "air");
     const resting = this.live && (this.ui.screen === "pause" || this.ui.screen === "settings" || this.ui.screen === "friends") && b.mode === "ground";
@@ -564,8 +611,12 @@ export class Game {
       this.acc -= STEP;
       this.prev.x = b.x; this.prev.y = b.y; this.prev.z = b.z; this.prev.q.copy(b.q);
       if (this.held) { b.vx = b.vy = b.vz = 0; b.crouch = damp(b.crouch, 1, 4, STEP); continue; }
-      if (calm || this.auto) { const a = this.pilot.update(b, STEP); if (resting) { a.brake = true; a.pitch = 0; a.press = false; } else a.brake = false; b.step(a); }
-      else b.step(inp);
+      if (calm || this.auto) {
+        const a = this.pilot.update(b, STEP);
+        if (this.hop > 0) { this.hop -= STEP; a.press = b.mode === "ground" && this.hop > 0; }
+        if (resting) { a.brake = true; a.pitch = 0; a.press = false; } else a.brake = false;
+        b.step(a);
+      } else b.step(inp);
       if (b.mode === "air") { const f = Math.abs(b.flip); if (b.time < 0.05) this.flipMax = 0; if (f > this.flipMax) { this.flipMax = f; this.flipSign = Math.sign(b.flip); } }
     }
     if (!Number.isFinite(b.x + b.y + b.z + b.vx)) { b.vx = b.vy = b.vz = 0; this.spawnAt(Number.isFinite(b.x) ? b.x : 0, Number.isFinite(b.z) ? b.z : -20, 6); }
@@ -581,6 +632,7 @@ export class Game {
     if (this.playing && this.stage.governor.update(real)) this.stage.resize();
     this.advance(Math.min(0.1, Math.max(0.001, real)), now / 1000);
     this.stage.draw(this.view.x, this.view.y, this.view.z, this.body.speed);
+    if (this.ui.screen === "riders" && this.frames & 1) this.portraits.step(this.stage.gl);
     if (++this.frames === 3) this.ui.show("title");
   };
 
@@ -595,7 +647,7 @@ export class Game {
     const dt = real * this.pace;
     if (!this.live) {
       // The title screen holds the golden hour until someone is there to ride through it.
-      if (screen === "title" || screen === "boot") { if (s.clock > START_CLOCK + 55) s.setClock(START_CLOCK + 55); }
+      if (screen === "title" || screen === "boot" || (screen === "riders" && !this.wasRiding)) { if (s.clock > START_CLOCK + 55) s.setClock(START_CLOCK + 55); }
       else if (this.pace < 1) s.setClock(s.clock - real * (1 - this.pace));
     }
     this.callT -= real;
@@ -611,10 +663,13 @@ export class Game {
       S.live(v.x, v.y, v.z, b.vx, b.vz, dt, this.lightViews(dt), this.takeGlass);
       this.passGates(dt);
       const { ox, oy, oz } = S;
+      S.eye.rough = this.model.rough = b.mode === "ground" ? Math.min(1, b.under.crust * 0.45 + b.under.coral) * (1 - b.wet) : 0;
       this.model.update(v, dt, S.time, v.x - ox, v.y - oy, v.z - oz, S.world.height(v.x, v.z));
-      this.wake.add(v.x, v.z, S.world, b.mode === "ground", 0.24 + b.slip * 0.25, 0.7 + b.slip * 0.3, b.flow ** 2, b.vx, b.vz);
+      this.thud = Math.max(0, this.thud - dt * 2.6);
+      this.wake.add(v.x, v.z, S.world, b.mode === "ground", ...cutOf(b, this.thud), b.vx, b.vz, -Math.sign(b.lean) * Math.min(1, b.slip));
       this.wake.flush(ox, oy, oz);
-      this.fx.ride(v, this.model.tail, S.ps, dt, S.quality.spray, b.wet);
+      this.foot.soft = b.under.soft; this.foot.crust = b.under.crust; this.foot.coral = b.under.coral; this.foot.wet = b.wet;
+      if (!this.stand.root.visible) this.fx.ride(v, this.model, this.foot, S.ps, dt, S.quality.spray);
       if (b.draft > 0.3 && Math.random() < dt * 30) this.fx.sparks(this.model.tail.x, this.model.tail.y + 0.1, this.model.tail.z, 1, 2, S.ps);
       this.spindrift(dt);
       if (this.playing && !this.held) this.hints.update(b, dt);
@@ -624,7 +679,8 @@ export class Game {
     this.lookAround(real, screen);
     S.eye.update(this.view, (x, z) => S.world.height(x, z), this.pace > 0.02 ? dt : 0, S.time, S.aspect);
     this.overlay(real);
-    this.sound.update({ speed: b.speed * this.pace, slip: b.slip, brake: b.brake, mode: b.mode, sail: b.sail, wet: b.wet, flow: b.flow, dust: S.weather.dust, tod: S.atmo.tod, night: S.atmo.night, tide: S.world.presence, kelp: this.kelp, height: b.y - b.ground.y }, this.playing);
+    this.sound.update({ speed: b.speed * this.pace, slip: b.slip, brake: b.brake, mode: b.mode, sail: b.sail, wet: b.wet, flow: b.flow, dust: S.weather.dust, tod: S.atmo.tod, night: S.atmo.night, tide: S.world.presence, kelp: this.kelp, height: b.y - b.ground.y,
+      lean: Math.abs(b.lean), soft: b.under.soft, crust: b.under.crust, coral: b.under.coral, size: this.model.deck.size, beside: this.friends.beside, side: this.friends.side }, this.playing);
   }
   /** A menu opened from a ride behaves differently from the same menu opened from the title. */
   private wasRiding = false;
@@ -633,13 +689,36 @@ export class Game {
     const e = this.stage.eye, wide = this.stage.aspect > 1;
     if (screen === "ride" || screen === "pause") this.wasRiding = true; else if (screen === "title") this.wasRiding = false;
     e.calm = save.calm;
-    const title = !this.wasRiding && screen !== "riders" && screen !== "ride";
+    const title = !this.wasRiding && screen !== "riders" && screen !== "ride", choosing = screen === "riders";
+    if (choosing) this.show(dt);
+    else if (this.stand.root.visible) { this.stand.root.visible = false; this.model.root.visible = true; }
+    this.input.preview = choosing;
+    U.uFill.value = damp(U.uFill.value, choosing ? 0.35 + 0.65 * this.stage.atmo.night + 0.3 * this.stage.eye.subject : 0, 3, dt);
     e.orbit = damp(e.orbit, title ? 0.42 + Math.sin(this.stage.time * 0.09) * 0.5 : 0, title ? 0.6 : 1.7, dt);
-    e.portrait = screen === "riders" ? 1 : 0;
+    e.portrait = choosing ? 1 : 0;
     const panel = screen === "pause" || screen === "friends" || screen === "settings";
-    e.offX = (title || panel) && wide ? 0.3 : 0;
-    e.offY = screen === "riders" ? 0.16 : (title || panel) && !wide ? 0.36 : 0;
+    e.offX = choosing ? this.room.x : (title || panel) && wide ? 0.3 : 0;
+    e.offY = choosing ? this.room.y : (title || panel) && !wide ? 0.36 : 0;
   }
+
+  /** Whoever or whatever is being chosen steps forward with a puff of their own colour. */
+  private show(dt: number) {
+    const S = this.stage, m = this.model, st = this.stand.root, board = S.eye.subject === 1, x = this.view.x - S.ox, y = this.view.y - S.oy, z = this.view.z - S.oz;
+    if (this.fresh === 1) this.fx.sparks(x, y + 0.4, z, 14, 2.4, S.ps);
+    this.fresh = damp(this.fresh, 0, 7, dt);
+    if (board !== st.visible) this.fresh = 1;
+    m.root.visible = !board; st.visible = board;
+    if (!board) return;
+    this.stand.set(m.deck, m.paint);
+    const half = m.deck.shape.length / 2, t = S.time;
+    st.position.set(x, y + half + 0.1 + Math.sin(t * 1.4) * 0.03 - this.fresh * 0.35, z);
+    // Stood on its tail, deck to the light, swaying enough to show an edge. Turn it round to see the belly.
+    st.rotation.set(Math.PI / 2 - 0.1, 0, 0);
+    this.tq.setFromAxisAngle(UP, -S.eye.yaw - 1.3 + Math.PI + Math.sin(t * 0.6) * 0.62 - this.fresh * 2.6);
+    st.quaternion.premultiply(this.tq);
+    st.scale.setScalar(1 - this.fresh * 0.25);
+  }
+  private tq = new Quaternion();
 
   private network(dt: number) {
     const s = this.session, b = this.body;
@@ -662,6 +741,8 @@ export class Game {
     s.sendMotion(m);
   }
 
+  private whirl = false;
+  private foot: Footing = { soft: 0, crust: 0, coral: 0, wet: 0 };
   private marks: Mark[] = [];
   private overlay(dt: number) {
     const S = this.stage, b = this.view, M = this.marks;
@@ -695,6 +776,7 @@ export class Game {
       const b = this.body, out: Place[] = [];
       for (const c of this.stage.places.cells.values()) {
         for (const p of c.places) if (p.kind === kind) out.push(p);
+        if (kind === "grass") for (const p of c.places) for (const q of p.parts) if (q.k === "grass0") { out.push({ x: p.x + q.m.elements[12], y: p.y + q.m.elements[13], z: p.z + q.m.elements[14], yaw: 0, r: 3, name: kind } as Place); break; }
         for (const j of kind === "jelly" ? c.jellies : kind === "glass" ? c.shards : []) out.push({ x: j.x, y: j.y, z: j.z, yaw: 0, r: 3, name: kind } as Place);
       }
       return out.sort((p, q) => Math.hypot(p.x - b.x, p.z - b.z) - Math.hypot(q.x - b.x, q.z - b.z)).map((p) => ({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, r: p.r, name: p.name }));

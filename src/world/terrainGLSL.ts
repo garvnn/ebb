@@ -11,9 +11,9 @@ const f = (x: number) => {
 export const TERRAIN_GLSL = /* glsl */ `
 uniform highp sampler2D uGrad;
 uniform vec4 uLayer[${LAYERS.length}];   // integer cell of the origin (xy), fraction (zw)
-uniform vec4 uPhase;                      // wave phase at the origin, in turns
+uniform float uPhase[${WAVES.length}];    // wave phase at the origin, in turns
 const vec2 LF[${LAYERS.length}] = vec2[](${LAYERS.map((l) => `vec2(${f(l[0])},${f(l[1])})`).join(",")});
-const vec2 WF[4] = vec2[](${WAVES.map((w) => `vec2(${f(w[0])},${f(w[1])})`).join(",")});
+const vec2 WF[${WAVES.length}] = vec2[](${WAVES.map((w) => `vec2(${f(w[0])},${f(w[1])})`).join(",")});
 
 // Everything below is a dual number: value, d/dx, d/ds.
 vec3 tNoise(int i, vec2 p) {
@@ -56,10 +56,10 @@ Ground ground(vec2 p) {
   vec3 chan = dStep(0.05, ${f(1 / 0.55)}, B);
   vec3 pan = dStep(0.12, 2.0, -B);
   vec3 h = ${f(SHAPE.relief)} * tNoise(9, p);
-  vec3 m = 0.72 * one + 0.42 * tNoise(3, p);
+  vec3 m = ${f(SHAPE.megaMean)} * one + ${f(SHAPE.megaVary)} * tNoise(3, p);
   vec3 w = tWave(0, p, tNoise(2, p), ${f(SHAPE.megaWarp)}, ${f(SHAPE.megaSkew)}, ${f(SHAPE.megaKnife)});
   h += ${f(SHAPE.megaAmp)} * dMul(dMul(dMul(swell, one - 0.45 * chan), m), w);
-  m = 0.62 * one + 0.55 * tNoise(5, p);
+  m = ${f(SHAPE.medMean)} * one + ${f(SHAPE.medVary)} * tNoise(5, p);
   w = tWave(1, p, tNoise(4, p), ${f(SHAPE.medWarp)}, ${f(SHAPE.medSkew)}, ${f(SHAPE.medKnife)});
   h += ${f(SHAPE.medAmp)} * dMul(dMul(one - 0.72 * pan, m), w);
   m = dStep(-0.15, 1.25, tNoise(7, p));
@@ -67,6 +67,9 @@ Ground ground(vec2 p) {
   h += ${f(SHAPE.chopAmp)} * dMul(dMul(one - 0.9 * pan, m), w);
   w = tWave(3, p, tNoise(8, p), ${f(SHAPE.chanWarp)}, ${f(SHAPE.chanSkew)}, ${f(SHAPE.chanKnife)});
   h += ${f(SHAPE.chanAmp)} * dMul(chan, w);
+  m = dStep(-0.25, ${f(1 / 0.9)}, tNoise(11, p));
+  w = tWave(4, p, tNoise(10, p), ${f(SHAPE.ridgeWarp)}, ${f(SHAPE.ridgeSkew)}, ${f(SHAPE.ridgeKnife)});
+  h += ${f(SHAPE.ridgeAmp)} * dMul(dMul(one - 0.85 * chan - 0.7 * pan, m), w);
   return Ground(h, A.x, B.x);
 }
 const float GRADE = ${f(GRADE)};
@@ -76,13 +79,13 @@ const float GRADE = ${f(GRADE)};
 export class TerrainUniforms {
   readonly uGrad: { value: DataTexture };
   readonly uLayer: { value: Vector4[] };
-  readonly uPhase: { value: Vector4 };
+  readonly uPhase: { value: number[] };
   readonly origin = new Vector2();
 
   constructor(terrain: Terrain) {
     this.uGrad = { value: this.makeTexture(terrain) };
     this.uLayer = { value: LAYERS.map(() => new Vector4()) };
-    this.uPhase = { value: new Vector4() };
+    this.uPhase = { value: WAVES.map(() => 0) };
     this.setOrigin(0, 0);
   }
 
@@ -109,8 +112,7 @@ export class TerrainUniforms {
       const m = (v: number) => ((v % TABLE) + TABLE) % TABLE;
       this.uLayer.value[i].set(m(ix + L[2]), m(iy + L[3]), cx - ix, cy - iy);
     });
-    const p = WAVES.map((w) => fract(ox * w[0] + os * w[1]));
-    this.uPhase.value.set(p[0], p[1], p[2], p[3]);
+    WAVES.forEach((w, i) => { this.uPhase.value[i] = fract(ox * w[0] + os * w[1]); });
   }
 
   get all() {

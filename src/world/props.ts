@@ -1,5 +1,5 @@
 /** Everything the sea left behind, sculpted at load. No downloaded assets. */
-import { type BufferGeometry, CylinderGeometry, LatheGeometry, SphereGeometry, TorusGeometry, Vector2 } from "three";
+import { BoxGeometry, type BufferGeometry, CylinderGeometry, LatheGeometry, SphereGeometry, TorusGeometry, Vector2 } from "three";
 import { lerp, mulberry, sat, smooth } from "../core/math.ts";
 import { levels } from "../gfx/lod.ts";
 import { chain, ellipsoid, hex, limb, merge, noise3, type Paint, sculpt, type Sdf, smax, smin, tint, toGeometry, tube, type V3 } from "../gfx/sdf.ts";
@@ -34,12 +34,14 @@ const rockPaint = (a: string, b: string, seed: number): Paint => {
 };
 
 export type PropKey =
-  | "rib" | "skull" | "vertebra" | "arch0" | "arch1" | "stack0" | "stack1" | "tower" | "roof" | "hull" | "mast" | "buoy" | "bell" | "shell" | "stone0" | "stone1" | "tuft0" | "tuft1" | "kelp0" | "kelp1" | "anchor";
+  | "rib" | "skull" | "vertebra" | "arch0" | "arch1" | "stack0" | "stack1" | "tower" | "roof" | "hull" | "mast" | "buoy" | "bell" | "shell" | "stone0" | "stone1" | "tuft0" | "tuft1" | "kelp0" | "kelp1" | "anchor"
+  | "grass0" | "grass1" | "fan0" | "fan1" | "fin" | "house0" | "house1" | "helmet" | "pole" | "flag" | "log";
 
 /** Share of triangles kept at middle and far distance. */
 const LOD: Partial<Record<PropKey, readonly number[]>> = {
   rib: [0.5, 0.25], skull: [0.25, 0.06], vertebra: [0.22, 0.06], arch0: [0.22, 0.05], arch1: [0.22, 0.05], stack0: [0.22, 0.05], stack1: [0.22, 0.05], tower: [0.45, 0.14], roof: [0.5, 0.2], hull: [0.45, 0.16], mast: [0.5, 0.2],
   buoy: [0.4, 0.15], shell: [0.4, 0.12], stone0: [0.3, 0.08], stone1: [0.3, 0.08], tuft0: [0.4, 0.12], tuft1: [0.4, 0.12], kelp0: [0.5, 0.25], kelp1: [0.5, 0.25], anchor: [0.4, 0.15],
+  fan0: [0.4, 0.14], fan1: [0.4, 0.14], fin: [0.3, 0.1], house0: [0.3, 0.1], house1: [0.3, 0.1], helmet: [0.4, 0.14], log: [0.4, 0.15],
 };
 export const buildLods = () => {
   const P = buildProps(), out = {} as Record<PropKey, BufferGeometry[]>;
@@ -228,5 +230,101 @@ export const buildProps = (): Record<PropKey, BufferGeometry> => {
       return [tube(arm, rad, 10, RUST), tip];
     }),
   ]);
+
+  // Marram: the first thing that grew once the water left. Each blade is one bent ribbon.
+  const grass = (seed: number, n: number, h: number, a: string, b: string) => {
+    const r = mulberry(seed), A = hex(a), B = hex(b), pos: number[] = [], nor: number[] = [], idx: number[] = [], tone: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const an = r() * 6.28, d = Math.sqrt(r()) * 0.34, lean = 0.16 + r() * 0.5, len = h * (0.55 + r() * 0.55), w = 0.018 + r() * 0.014, c = Math.cos(an), s = Math.sin(an), fx = -s, fz = c, base = pos.length / 3, S = 4, k = 0.85 + r() * 0.3;
+      for (let j = 0; j <= S; j++) {
+        const t = j / S, out = d + lean * len * t * t, y = -0.08 + len * (t - 0.22 * t * t * lean * 1.6), ww = w * (1 - t ** 1.6);
+        for (const e of [-1, 1]) { pos.push(c * out + fx * ww * e, y, s * out + fz * ww * e - 0.12 * t * t * len); nor.push(c * 0.5, 0.75, s * 0.5); tone.push(t, k); }
+        if (j < S) { const q = base + j * 2; idx.push(q, q + 1, q + 2, q + 1, q + 3, q + 2); }
+      }
+    }
+    let v = 0;
+    return toGeometry({ pos, nor, idx }, (_x, _y, _z, _n, o) => { const t = tone[v * 2], k = tone[v * 2 + 1] * (0.6 + 0.5 * t); v++; o.r = lerp(A[0], B[0], t) * k; o.g = lerp(A[1], B[1], t) * k; o.b = lerp(A[2], B[2], t) * k; });
+  };
+  P.grass0 = grass(12, 26, 0.95, "#7d7a52", "#e6cf95"); P.grass1 = grass(44, 20, 0.7, "#5f7a66", "#c9cf9a");
+
+  // Sea fans the size of trees. Flat as a hand, turned across the wind, all lace at the rim.
+  const fan = (seed: number, h: number, a: string, b: string) => {
+    const r = mulberry(seed), L: BufferGeometry[] = [], A = hex(a), B = hex(b);
+    const paint: Paint = (x, y, _z, _n, o) => { const t = sat(Math.hypot(x, y) / (h * 1.02)), k = 0.72 + 0.4 * t; o.r = lerp(A[0], B[0], t) * k; o.g = lerp(A[1], B[1], t) * k; o.b = lerp(A[2], B[2], t) * k; };
+    const grow = (x: number, y: number, z: number, an: number, l: number, w: number, d: number) => {
+      const bend = (r() - 0.5) * 0.35, mx = x + Math.sin(an + bend) * l * 0.5, my = y + Math.cos(an + bend) * l * 0.5, ex = x + Math.sin(an) * l, ey = y + Math.cos(an) * l, ez = z + (r() - 0.5) * 0.14 * l;
+      L.push(tube([[x, y, z], [mx, my, (z + ez) / 2], [ex, ey, ez]], [w, w * 0.86, w * 0.74], d > 3 ? 7 : d > 1 ? 5 : 3, paint));
+      if (d === 0) return;
+      // Side twigs all the way up make the lace; the fork at the end keeps the outline round.
+      const twigs = d > 3 ? 0 : 3;
+      for (let i = 0; i < twigs; i++) { const t = 0.22 + 0.28 * i + r() * 0.12, s = i % 2 ? 1 : -1; grow(lerp(x, ex, t), lerp(y, ey, t), lerp(z, ez, t), an + s * (0.6 + r() * 0.35), l * 0.5, w * 0.42, Math.max(0, d - 2)); }
+      const spread = 0.30 + r() * 0.16;
+      grow(ex, ey, ez, an - spread, l * (0.74 + r() * 0.12), w * 0.68, d - 1);
+      grow(ex, ey, ez, an + spread, l * (0.74 + r() * 0.12), w * 0.68, d - 1);
+      if (d > 3 && r() < 0.7) grow(ex, ey, ez, an + (r() - 0.5) * 0.2, l * 0.8, w * 0.6, d - 1);
+    };
+    grow(0, -1.2, 0, (r() - 0.5) * 0.12, h * 0.27 + 0.6, h * 0.034, 5);
+    return merge(L);
+  };
+  P.fan0 = fan(3, 7.5, "#96244c", "#ff8f63"); P.fan1 = fan(18, 9.5, "#6a3a86", "#f08fb4");
+
+  // A blade of rock standing where the shelf used to drop away. Seen from a kilometre off.
+  {
+    const spine = chain([[0, -10, 3], [0, 10, 1], [0, 27, 5], [0, 41, 12], [0, 48, 17]], [17, 13.5, 8.5, 4.2, 1.2], 5), foot = chain([[0, -8, -16], [0, 3, -9]], [9, 5], 3);
+    P.fin = sculpt(rock((x, y, z) => smin(spine(x * 2.5, y, z), foot(x * 1.7, y, z), 4) * 0.55, 61, 0.95, 0.9), [-10, -7, -27], [10, 51, 22], 1.15, rockPaint("#7e4658", "#cf8574", 61));
+  }
+
+  // Fishermen's houses, plastered and round-shouldered, doors under the sand. Someone still keeps the lamps.
+  const house = (seed: number, w: number, d: number, h: number, wall: string, tile: string) => {
+    const WALL = hex(wall), TILE = hex(tile), pitch = 0.82, eave = h, box: Sdf = (x, y, z) => { const qx = Math.abs(x) - w + 0.22, qy = Math.abs(y - h / 2 + 1) - h / 2 - 1 + 0.22, qz = Math.abs(z) - d + 0.22; return Math.min(Math.max(qx, qy, qz), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) - 0.22; };
+    const gable: Sdf = (x, y, z) => Math.max((Math.abs(x) * pitch + (y - eave) - w * pitch) * 0.77, Math.abs(z) - d + 0.05, eave - 0.3 - y);
+    const L = [sculpt((x, y, z) => smin(box(x, y, z), gable(x, y, z), 0.12) + noise3(x * 0.9 + seed, y * 0.9, z * 0.9) * 0.05, [-w - 0.4, -1.6, -d - 0.4], [w + 0.4, h + w * pitch + 0.3, d + 0.4], 0.24, (x, y, z, _n, o) => { const k = 0.82 + 0.2 * (noise3(x * 0.7 + seed, y * 0.45, z * 0.7) * 0.5 + 0.5), damp = 0.75 + 0.25 * smooth(-0.5, 1.6, y + noise3(x, 0, z) * 0.6); o.r = WALL[0] * k * damp; o.g = WALL[1] * k * damp; o.b = WALL[2] * k * damp; })];
+    // Slates in courses, each lapped over the one below, a few slipped.
+    const r = mulberry(seed * 13), slope = Math.atan(pitch), run = (w + 0.42) / Math.cos(slope), rows = Math.round(run / 0.42);
+    for (const side of [-1, 1]) for (let i = 0; i < rows; i++) for (let k = 0, z = -d - 0.32; z < d + 0.3; k++) {
+      const wide = 0.42 + r() * 0.24, t = (i + 0.5) / rows, x = (w + 0.42) * (1 - t), y = h + w * pitch - x * pitch + 0.12 + r() * 0.015, zz = z + wide / 2 + (r() - 0.5) * 0.03, tone = 0.72 + r() * 0.42, slip = r() < 0.05 ? 0.16 : 0;
+      z += wide;
+      L.push(tint(new BoxGeometry(run / rows * 1.4, 0.065, wide - 0.025).rotateZ(side * -(slope - 0.085)).translate(side * (x + slip), y - slip * pitch, zz), [TILE[0] * tone, TILE[1] * tone, TILE[2] * tone]));
+    }
+    L.push(tint(new CylinderGeometry(0.15, 0.15, d * 2 + 0.7, 8).rotateX(Math.PI / 2).translate(0, h + w * pitch + 0.12, 0), [TILE[0] * 0.7, TILE[1] * 0.7, TILE[2] * 0.7]));
+    L.push(sculpt((x, y, z) => Math.max(Math.abs(x) - 0.26 - (y > 0.72 && y < 0.98 ? 0.09 : 0), Math.abs(z) - 0.32 - (y > 0.72 && y < 0.98 ? 0.09 : 0), Math.abs(y) - 1.1) - 0.05 + noise3(x * 2, y * 2, z * 2) * 0.03, [-0.6, -1.4, -0.6], [0.6, 1.4, 0.6], 0.11, WALL).translate(w * 0.45, h + w * pitch * 0.75, d * 0.4));
+    const pane = (x: number, y: number, z: number, side: boolean, s = 1) => {
+      const g = tint(new SphereGeometry(1, 16, 10).scale(side ? 0.12 : 0.36 * s, 0.44 * s, side ? 0.36 * s : 0.12), hex("#ffbf6e"), 0.62), f = tint(new TorusGeometry(0.43 * s, 0.09, 6, 18).scale(0.9, 1.08, 1).rotateY(side ? Math.PI / 2 : 0), WOOD);
+      L.push(g.translate(x, y, z), f.translate(x, y, z));
+    };
+    pane(0, h * 0.62, -d, false); pane(w * 0.55, h * 0.62, -d, false, 0.8); pane(0, h + w * pitch * 0.42, d, false, 0.8); pane(-w, h * 0.62, d * 0.35, true); pane(w, h * 0.62, -d * 0.3, true); pane(-w, h * 0.62, -d * 0.45, true, 0.8);
+    return merge(L);
+  };
+  P.house0 = house(4, 2.5, 3.4, 3.1, "#e9d9c4", "#3f7c78"); P.house1 = house(17, 2.1, 2.7, 4.6, "#d9b7a4", "#6b4a63");
+
+  // A diver's helmet, for a diver nobody has ever been tall enough to be.
+  {
+    const C = hex("#b07a45"), D = hex("#4f9a8b"), patina: Paint = (x, y, z, n, o) => { const t = sat(0.42 + noise3(x * 0.32, y * 0.42, z * 0.32) * 0.9 - 0.25 * n), k = 0.86 + 0.22 * noise3(x * 1.4, y * 1.4, z * 1.4); o.r = lerp(C[0], D[0], t) * k; o.g = lerp(C[1], D[1], t) * k; o.b = lerp(C[2], D[2], t) * k; };
+    const pts: number[][] = [[0.001, 7.2]];
+    for (let i = 1; i <= 22; i++) { const a = (i / 22) * 2.35; pts.push([Math.sin(a) * 6.6, Math.cos(a) * 7.2]); }
+    pts.push([5.2, -5.6], [6.9, -6.1], [7.4, -6.5], [7.4, -7.2], [5.6, -7.4]);
+    const L = [lathe(pts.reverse(), 56, patina)];
+    const port = (yaw: number, up: number, s: number) => {
+      const put = (g: BufferGeometry) => g.scale(s, s, s).translate(0, 0, 6.35).rotateX(-up).rotateY(yaw);
+      L.push(put(tint(new TorusGeometry(2.25, 0.42, 12, 40), patina)), put(tint(new TorusGeometry(1.85, 0.2, 8, 36).translate(0, 0, 0.25), patina)), put(tint(new SphereGeometry(1.85, 28, 14).scale(1, 1, 0.24), hex("#ffb765"), 0.34)));
+      for (let i = 0; i < 10; i++) { const a = (i / 10) * 6.283; L.push(put(tint(new SphereGeometry(0.2, 8, 6).translate(Math.cos(a) * 2.27, Math.sin(a) * 2.27, 0.4), patina))); }
+      for (const x of [-0.65, 0.65]) L.push(put(tint(new CylinderGeometry(0.1, 0.1, 3.5, 6).translate(x, 0, 0.62), patina)), put(tint(new CylinderGeometry(0.1, 0.1, 3.5, 6).rotateZ(Math.PI / 2).translate(0, x, 0.62), patina)));
+    };
+    port(Math.PI, 0.05, 1); port(Math.PI / 2, 0.02, 0.72); port(-Math.PI / 2, 0.02, 0.72); port(Math.PI, 0.95, 0.6);
+    L.push(tint(new CylinderGeometry(0.7, 0.9, 1.4, 20).translate(0, 7.5, 0), patina), tint(new TorusGeometry(0.8, 0.22, 8, 24).rotateX(Math.PI / 2).translate(0, 8.2, 0), patina));
+    P.helmet = merge(L);
+  }
+
+  P.pole = tube([[0, -1, 0], [0.03, 1.6, 0], [0.1, 4.3, 0.02]], [0.075, 0.06, 0.035], 7, shadeBy(WOOD2, 0.75, 1.1, 0, 4));
+  {
+    const pos: number[] = [], nor: number[] = [], idx: number[] = [], N = 16, R = hex("#e4573f"), W = CREAM;
+    for (let i = 0; i <= N; i++) { const t = i / N, x = t * 2.7, w = 0.36 * (1 - t * 0.72) - (t > 0.99 ? 0.05 : 0); for (const e of [-1, 0, 1]) { pos.push(x - (e === 0 ? t ** 8 * 0.5 : 0), e * w, 0); nor.push(0, 0, 1); } if (i < N) for (const o of [0, 1]) { const q = i * 3 + o; idx.push(q, q + 3, q + 1, q + 1, q + 3, q + 4); } }
+    P.flag = toGeometry({ pos, nor, idx }, (x, _y, _z, _n, o) => { const c = x > 1.7 && x < 2.15 ? W : R; o.r = c[0]; o.g = c[1]; o.b = c[2]; o.glow = 0.04; });
+  }
+  // Driftwood, silver and forked.
+  {
+    const G = hex("#a79487"), g = sculpt(((): Sdf => { const a = chain([[-1.9, 0.05, 0.1], [-0.6, 0.22, -0.1], [0.7, 0.18, 0.12], [2.0, 0.5, -0.1]], [0.26, 0.22, 0.17, 0.07], 0.12), b = chain([[0.3, 0.2, 0], [0.9, 0.62, 0.42], [1.2, 1.15, 0.6]], [0.13, 0.09, 0.04], 0.08), c = limb([-0.9, 0.2, 0], [-1.5, 0.75, -0.42], 0.11, 0.04); return (x, y, z) => smin(smin(a(x, y, z), b(x, y, z), 0.12), c(x, y, z), 0.12) + noise3(x * 1.2, y * 7, z * 7) * 0.025; })(), [-2.3, -0.4, -0.8], [2.3, 1.4, 0.9], 0.085, (x, y, z, n, o) => { const k = 0.78 + 0.18 * noise3(x * 1.2, y * 9, z * 9) + 0.12 * n; o.r = G[0] * k; o.g = G[1] * k; o.b = G[2] * k; });
+    P.log = g;
+  }
   return P;
 };

@@ -10,7 +10,22 @@ import { clamp, damp, sat, smooth, wrapPi } from "../core/math.ts";
 
 export const STEP = 1 / 120;
 
-export const TUNE = {
+/** Everything that differs between one rider on one board and another. `loadout.ts` makes these. */
+export interface Tune {
+  gravity: number; airGravity: number; heavyDown: number; heavyUp: number;
+  roll: number; drag: number; dragCrouch: number; fast: number; maxSpeed: number;
+  pull: number; push: number; climb: number;
+  turn: number; leanIn: number; leanOut: number; grip: number; gripCrouch: number; carveKeep: number;
+  popMin: number; popCharge: number; chargeTime: number;
+  flipRate: number; spinRate: number; whip: number; sailDrain: number;
+  landTilt: number; landSoft: number; landHit: number; landLevel: number; landKeep: number; landLoss: number;
+  flowHold: number; flowSpeed: number; flowCarve: number; flowTrick: number;
+  fallTime: number; fallKeep: number; solidHit: number;
+  soft: number; crust: number; coral: number; wet: number;
+}
+
+/** An ordinary rider on an ordinary board. */
+export const TUNE: Tune = {
   gravity: 15.5,
   airGravity: 12.2,
   heavyDown: 1.42, // slope pull while crouched on a descent
@@ -18,6 +33,14 @@ export const TUNE = {
   roll: 0.02,
   drag: 0.0033,
   dragCrouch: 0.0023,
+  fast: 40, // where the air starts to feel solid
+  maxSpeed: 56,
+  pull: 1, // slope pull while still slow: how quickly you are up and running
+  push: 7,
+  climb: 1, // how much a rising slope takes
+  turn: 1,
+  leanIn: 6.5,
+  leanOut: 8.5,
   grip: 4.6,
   gripCrouch: 3.4,
   carveKeep: 0.95,
@@ -26,9 +49,33 @@ export const TUNE = {
   chargeTime: 0.55,
   flipRate: 6.9,
   spinRate: 8.2,
-  maxSpeed: 56,
+  whip: 7, // how fast a rotation starts
   sailDrain: 0.17,
-} as const;
+  landTilt: 1.12, // radians off the slope before you fall
+  landSoft: 0.42, // and still call it clean
+  landHit: 27,
+  landLevel: 6,
+  landKeep: 0.34,
+  landLoss: 0.03,
+  flowHold: 0.007,
+  flowSpeed: 0.006,
+  flowCarve: 0.045,
+  flowTrick: 1,
+  fallTime: 1.05,
+  fallKeep: 0.55,
+  solidHit: 13,
+  // How the board takes to each ground: -1 hates it, 1 loves it.
+  soft: 0, crust: 0, coral: 0, wet: 0,
+};
+
+/** What is underfoot, each 0..1. Loose sand lies on the steep faces, salt on the pans, coral in the channels. */
+export interface Underfoot { soft: number; crust: number; coral: number }
+export const underfoot = (g: GroundSample, o: Underfoot): Underfoot => {
+  o.crust = smooth(0.14, 0.42, -g.b);
+  o.coral = smooth(0.14, 0.44, g.b) * 0.85;
+  o.soft = smooth(0.26, 0.56, Math.hypot(g.dx, g.dz)) * (1 - o.crust);
+  return o;
+};
 
 export interface GroundSample { y: number; dx: number; dz: number; h: number; a: number; b: number; wet?: number }
 export interface Surface { sample(x: number, z: number, o: GroundSample): GroundSample }
@@ -132,13 +179,16 @@ export class Body {
   private glide = 0;
   private bounceCool = 0;
   private slow = 0;
+  readonly under: Underfoot = { soft: 0, crust: 0, coral: 0 };
+  tune: Tune;
   private railOff = [0, 0, 0];
   private railOut = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0 };
   surface: Surface;
   obstacles: Obstacles | null = null;
 
-  constructor(surface: Surface) {
+  constructor(surface: Surface, tune: Tune = TUNE) {
     this.surface = surface;
+    this.tune = tune;
   }
 
   get speed() { return Math.hypot(this.vx, this.vy, this.vz); }
@@ -187,7 +237,7 @@ export class Body {
     this.bounceCool -= dt;
     const steer = clamp(input.steer, -1, 1);
     // Leaning in takes a moment, coming out is quicker. That lag is what gives a carve its weight.
-    this.lean = damp(this.lean, steer, Math.abs(steer) > Math.abs(this.lean) ? 6.5 : 8.5, dt);
+    this.lean = damp(this.lean, steer, Math.abs(steer) > Math.abs(this.lean) ? this.tune.leanIn : this.tune.leanOut, dt);
     this.brake = damp(this.brake, input.brake ? 1 : 0, 8, dt);
     switch (this.mode) {
       case "ground": this.stepGround(input, dt); break;
@@ -196,23 +246,42 @@ export class Body {
       case "tumble": this.stepTumble(dt); break;
     }
     this.held = input.press;
-    this.flow = sat(this.flow - dt * 0.007 * (0.4 + this.flow));
+    this.flow = sat(this.flow - dt * this.tune.flowHold * (0.4 + this.flow));
     this.orient(dt);
+  }
+
+  /** Jellies and dust devils: something soft throws you up. */
+  private lifted() {
+    const up = this.bounceCool <= 0 && this.obstacles ? this.obstacles.bounce(this) : 0;
+    if (up <= 0) return false;
+    this.vy = Math.max(up, -this.vy * 0.5 + up * 0.6);
+    this.bounceCool = 0.6;
+    this.combo++;
+    this.comboT = 3;
+    this.addFlow(0.16);
+    this.events.push({ t: "bounce" });
+    return true;
   }
 
   // -- ground -------------------------------------------------------------------------------------------
 
   private stepGround(input: RiderInput, dt: number) {
-    const G = this.ground;
+    const G = this.ground, T = this.tune;
     this.surface.sample(this.x, this.z, G);
     this.wet = G.wet ?? 0;
+    const U = underfoot(G, this.under), W = this.wet;
+    // Soft sand drags and salt runs fast; a board made for either feels it differently.
+    const footDrag = (1 + U.soft * (0.13 - 0.42 * T.soft)) * (1 - U.crust * (0.12 + 0.3 * T.crust)) * (1 + U.coral * (0.14 - 0.36 * T.coral)) * (1 - W * (0.3 + 0.26 * T.wet));
+    const footGrip = (1 + U.soft * (0.1 + 0.12 * T.soft)) * (1 - U.crust * (0.24 - 0.24 * T.crust)) * (1 - U.coral * (0.08 - 0.16 * T.coral)) * (1 - W * (0.35 - 0.3 * T.wet));
+    const footRoll = (1 + U.soft * (0.5 - 0.9 * T.soft)) * (1 - 0.5 * U.crust) * (1 + U.coral * (0.8 - 1.1 * T.coral)) * (1 - 0.6 * W);
     this.setNormal(1 - Math.exp(-22 * dt));
     let speed = this.speed;
+    if (this.lifted()) { this.armed = false; this.y += 0.05; this.takeOff(); return; }
 
     // Crouch, charge and pop.
     if (input.press) {
       this.armed = true;
-      this.charge = Math.min(1, this.charge + dt / TUNE.chargeTime);
+      this.charge = Math.min(1, this.charge + dt / this.tune.chargeTime);
     }
     this.crouch = damp(this.crouch, input.press ? 1 : 0, input.press ? 13 : 18, dt);
     if (this.armed && !input.press) {
@@ -221,7 +290,7 @@ export class Body {
     }
 
     // Steering.
-    const rate = (2.7 - 1.45 * smooth(5, 42, speed)) * (1 - 0.18 * this.crouch) * (1 + 0.7 * this.brake);
+    const rate = T.turn * (2.7 - 1.45 * smooth(5, 42, speed)) * (1 - 0.18 * this.crouch) * (1 + 0.7 * this.brake);
     this.yaw += this.lean * rate * dt;
     const velYaw = Math.atan2(this.vx, -this.vz);
     const fall = Math.atan2(-G.dx, G.dz); // direction of steepest descent
@@ -237,22 +306,24 @@ export class Body {
     fx *= fl; fy *= fl; fz *= fl;
 
     // Slope pull. Heavy when crouched: more on the way down, and it costs you on the way up.
-    const g = TUNE.gravity;
+    const g = this.tune.gravity;
     const climbing = this.vy > 0;
-    const heavy = 1 + this.crouch * ((climbing ? TUNE.heavyUp : TUNE.heavyDown) - 1);
-    const gn = g * ny * heavy;
+    const heavy = 1 + this.crouch * ((climbing ? this.tune.heavyUp : this.tune.heavyDown) - 1);
+    // Quick riders are quick while they are still slow; heavy ones shrug off a climb.
+    const pull = climbing ? T.climb : 1 + (T.pull - 1) * (1 - smooth(20, 40, speed));
+    const gn = g * ny * heavy * pull;
     this.vx += nx * gn * dt;
-    this.vy += (-g * heavy + ny * gn) * dt;
+    this.vy += (-g * heavy * pull + ny * gn) * dt;
     this.vz += nz * gn * dt;
 
     // A push to get going, and the tail wind that never lets you strand.
     if (input.pitch > 0.2 && speed < 9) {
-      const a = 7 * (1 - speed / 9) * dt;
+      const a = T.push * (1 - speed / 9) * dt;
       this.vx += fx * a; this.vy += fy * a; this.vz += fz * a;
     }
     this.slow = speed < 7 && !input.brake ? this.slow + dt : 0;
     if (this.slow > 0.35) {
-      const a = 5.2 * Math.min(1, this.slow) * dt;
+      const a = T.push * 0.74 * Math.min(1, this.slow) * dt;
       const wx = fx * 0.5, wz = fz * 0.5 - 0.5;
       this.vx += wx * a; this.vz += wz * a; this.vy += (wx * G.dx + wz * G.dz) * a;
     }
@@ -265,10 +336,10 @@ export class Body {
     let lx = this.vx - fx * vf, ly = this.vy - fy * vf, lz = this.vz - fz * vf;
     const vl = Math.hypot(lx, ly, lz);
     speed = Math.hypot(vf, vl);
-    const grip = (TUNE.grip - (TUNE.grip - TUNE.gripCrouch) * this.crouch) * (1 - 0.72 * this.brake) * (1 - 0.35 * this.wet);
+    const grip = (T.grip - (T.grip - T.gripCrouch) * this.crouch) * (1 - 0.72 * this.brake) * footGrip;
     const keepL = Math.exp(-grip * dt);
     const kept = vl * keepL;
-    let nf = Math.sqrt(vf * vf + (vl * vl - kept * kept) * (TUNE.carveKeep - 0.5 * this.brake)) * (vf < 0 ? -1 : 1);
+    let nf = Math.sqrt(vf * vf + (vl * vl - kept * kept) * (this.tune.carveKeep - 0.5 * this.brake)) * (vf < 0 ? -1 : 1);
     if (vf < -2) {
       // Rolled over backwards: just call it switch stance.
       this.yaw = wrapPi(this.yaw + Math.PI);
@@ -280,14 +351,14 @@ export class Body {
     this.slip = damp(this.slip, Math.min(1, slip * 2.2 + Math.abs(this.lean) * 0.35), 14, dt);
 
     // Resistance.
-    const c = (TUNE.drag + (TUNE.dragCrouch - TUNE.drag) * this.crouch) * (1 - 0.22 * this.flow) * (1 - 0.3 * this.wet);
-    const over = Math.max(0, speed - 40) * 0.02;
-    const roll = (TUNE.roll * (1 - 0.6 * this.wet) + this.brake * (0.16 + 0.5 * Math.min(1, slip * 2))) * g * ny;
+    const c = (T.drag + (T.dragCrouch - T.drag) * this.crouch) * (1 - 0.22 * this.flow) * footDrag;
+    const over = Math.max(0, speed - T.fast) * 0.02;
+    const roll = (this.tune.roll * footRoll + this.brake * (0.16 + 0.5 * Math.min(1, slip * 2))) * g * ny;
     const slowDown = Math.exp(-(c * speed + over + roll / Math.max(speed, 1.5)) * dt);
     this.vx *= slowDown; this.vy *= slowDown; this.vz *= slowDown;
 
     // Flow: speed keeps it alive, carving feeds it.
-    this.addFlow(dt * (0.006 * smooth(14, 26, speed) + 0.045 * Math.abs(this.lean) * smooth(12, 26, speed) * (1 - this.brake) + this.draft * 0.09));
+    this.addFlow(dt * (T.flowSpeed * smooth(14, 26, speed) + T.flowCarve * Math.abs(this.lean) * smooth(12, 26, speed) * (1 - this.brake) + this.draft * 0.09));
 
     this.x += this.vx * dt; this.y += this.vy * dt; this.z += this.vz * dt;
     this.solids();
@@ -319,8 +390,8 @@ export class Body {
 
   private limit() {
     const s = this.speed;
-    if (s > TUNE.maxSpeed) {
-      const k = TUNE.maxSpeed / s;
+    if (s > this.tune.maxSpeed) {
+      const k = this.tune.maxSpeed / s;
       this.vx *= k; this.vy *= k; this.vz *= k;
     }
   }
@@ -342,7 +413,7 @@ export class Body {
     this.surface.sample(this.x + this.vx * look, this.z + this.vz * look, ahead);
     const drop = G.y + this.vy * look - ahead.y;
     const crest = speed > 11 && drop > 0.55;
-    const pop = (TUNE.popMin + TUNE.popCharge * this.charge) * (crest ? 1.28 : 1);
+    const pop = (this.tune.popMin + this.tune.popCharge * this.charge) * (crest ? 1.28 : 1);
     const l = 1 / Math.hypot(G.dx, 1, G.dz);
     this.vx += -G.dx * l * pop * 0.35;
     this.vz += -G.dz * l * pop * 0.35;
@@ -370,9 +441,9 @@ export class Body {
     const S = this.sail;
 
     const hv = Math.hypot(this.vx, this.vz);
-    let gr: number = TUNE.airGravity;
+    let gr: number = this.tune.airGravity;
     if (S > 0.01) {
-      this.flow = Math.max(0, this.flow - TUNE.sailDrain * S * dt);
+      this.flow = Math.max(0, this.flow - this.tune.sailDrain * S * dt);
       this.glide += dt * S;
       // Lift settles the fall to a slow sink; pushing forward trades height for speed.
       const sink = -3.4 - 7 * Math.max(0, input.pitch) + 2.2 * Math.max(0, -input.pitch);
@@ -397,9 +468,9 @@ export class Body {
 
     // Tricks.
     const free = 1 - S;
-    const flipT = -input.pitch * TUNE.flipRate * free, spinT = input.steer * TUNE.spinRate * free;
-    this.flipV = damp(this.flipV, flipT, Math.abs(flipT) > 0.1 ? 7.5 : 5, dt);
-    this.spinV = damp(this.spinV, spinT, Math.abs(spinT) > 0.1 ? 6.5 : 6, dt);
+    const flipT = -input.pitch * this.tune.flipRate * free, spinT = input.steer * this.tune.spinRate * free;
+    this.flipV = damp(this.flipV, flipT, Math.abs(flipT) > 0.1 ? this.tune.whip + 0.5 : 5, dt);
+    this.spinV = damp(this.spinV, spinT, Math.abs(spinT) > 0.1 ? this.tune.whip - 0.5 : 6, dt);
     this.flip += this.flipV * dt;
     this.spin += this.spinV * dt;
 
@@ -412,7 +483,7 @@ export class Body {
     this.pitch0 = damp(this.pitch0, wantPitch, 2.5 + 7 * near, dt);
     if (Math.abs(input.pitch) < 0.15 || S > 0.5) {
       const e = wrapPi(this.flip);
-      if (Math.abs(e) < 1.5) this.flip -= e * (1 - Math.exp(-(2.5 + 6 * near + 8 * S) * dt)) * (Math.abs(this.flipV) < 3.5 || near > 0.5 ? 1 : 0);
+      if (Math.abs(e) < 1.5) this.flip -= e * (1 - Math.exp(-(2.5 + this.tune.landLevel * near + 8 * S) * dt)) * (Math.abs(this.flipV) < 3.5 || near > 0.5 ? 1 : 0);
     }
     if (Math.abs(input.steer) < 0.15 || S > 0.5) {
       const e = this.spin - Math.round(this.spin / Math.PI) * Math.PI;
@@ -428,17 +499,7 @@ export class Body {
         const hit = this.obstacles.rail(this);
         if (hit) { this.mount(hit.rail, hit.s); return; }
       }
-      if (this.bounceCool <= 0) {
-        const up = this.obstacles.bounce(this);
-        if (up > 0) {
-          this.vy = Math.max(up, -this.vy * 0.5 + up * 0.6);
-          this.bounceCool = 0.6;
-          this.combo++;
-          this.comboT = 3;
-          this.addFlow(0.16);
-          this.events.push({ t: "bounce" });
-        }
-      }
+      this.lifted();
     }
 
     this.surface.sample(this.x, this.z, G);
@@ -449,7 +510,7 @@ export class Body {
   landingEta() {
     const o = { y: 0, dx: 0, dz: 0, h: 0, a: 0, b: 0 };
     let t = 0;
-    const g = TUNE.airGravity * (1 - 0.8 * this.sail);
+    const g = this.tune.airGravity * (1 - 0.8 * this.sail);
     for (let i = 0; i < 10; i++) {
       t += 0.16;
       this.surface.sample(this.x + this.vx * t, this.z + this.vz * t, o);
@@ -470,7 +531,7 @@ export class Body {
     const air = this.time;
     const flips = Math.round(Math.abs(this.flip) / (Math.PI * 2)), spins = Math.round(Math.abs(this.spin) / Math.PI) / 2;
 
-    if ((err > 1.12 && air > 0.35) || vn > 27) {
+    if ((err > this.tune.landTilt && air > 0.35) || vn > this.tune.landHit) {
       this.tumble(vn);
       return;
     }
@@ -485,18 +546,18 @@ export class Body {
       this.pivot = 1;
     }
     this.yaw = wrapPi(heading);
-    const clean = err < 0.42 && Math.abs(off) < 0.5 && vn < 15;
+    const clean = err < this.tune.landSoft && Math.abs(off) < 0.5 && vn < this.tune.landHit * 0.56;
     const sp = this.speed;
     if (sp > 0.5) {
-      const keep = clean ? 0.34 : 0.1;
+      const keep = clean ? this.tune.landKeep : this.tune.landKeep * 0.3;
       const target = sp + (speedIn - sp) * keep + (clean ? (flips * 2.2 + Math.min(spins, 3) * 1.1) : 0);
       const k = target / sp;
       this.vx *= k; this.vy *= k; this.vz *= k;
     }
     const tricks = flips + spins;
     if (tricks > 0 || this.glide > 1.2) { this.combo += Math.ceil(tricks) || 1; this.comboT = 3.2; }
-    if (clean) this.addFlow(0.03 + flips * 0.15 + spins * 0.09 + Math.min(air, 4) * 0.015);
-    else this.addFlow(-0.03);
+    if (clean) this.addFlow(0.03 + (flips * 0.15 + spins * 0.09) * this.tune.flowTrick + Math.min(air, 4) * 0.015);
+    else this.addFlow(-this.tune.landLoss);
     this.events.push({ t: "land", impact: vn, clean, flips, spins, air, combo: this.combo, glide: this.glide });
     this.flip = this.flipV = this.spin = this.spinV = 0;
     this.sail = 0;
@@ -533,10 +594,10 @@ export class Body {
     const o = this.railOut, rail = this.rail!;
     let v = this.speed;
     this.comboT = 3;
-    if (input.press) { this.armed = true; this.charge = Math.min(1, this.charge + dt / TUNE.chargeTime); }
+    if (input.press) { this.armed = true; this.charge = Math.min(1, this.charge + dt / this.tune.chargeTime); }
     this.crouch = damp(this.crouch, input.press ? 1 : 0.35, 12, dt);
     rail.at(this.railS, o);
-    v += -TUNE.gravity * o.ty * this.railDir * dt;
+    v += -this.tune.gravity * o.ty * this.railDir * dt;
     v += (22 - v) * 0.12 * dt;
     v = clamp(v, 6, 50);
     this.railS += v * this.railDir * dt;
@@ -552,7 +613,7 @@ export class Body {
       this.railCool = 0.5;
       this.rail = null;
       if (!off) {
-        this.vy += TUNE.popMin + TUNE.popCharge * this.charge;
+        this.vy += this.tune.popMin + this.tune.popCharge * this.charge;
         this.vx += Math.cos(this.yaw) * input.steer * 4; this.vz += Math.sin(this.yaw) * input.steer * 4;
         this.events.push({ t: "jump", power: this.charge, crest: false });
       } else this.vy += 1.5;
@@ -570,7 +631,7 @@ export class Body {
     this.events.push({ t: "tumble", speed: this.speed });
     this.setMode("tumble");
     this.combo = 0;
-    this.addFlow(-this.flow * 0.45);
+    this.addFlow(-this.flow * (1 - this.tune.fallKeep));
     this.vx *= 0.62; this.vz *= 0.62;
     this.vy = Math.min(4.5, 1.5 + impact * 0.16);
     this.sail = 0;
@@ -581,7 +642,7 @@ export class Body {
 
   private stepTumble(dt: number) {
     const G = this.ground;
-    this.vy -= TUNE.gravity * dt;
+    this.vy -= this.tune.gravity * dt;
     this.x += this.vx * dt; this.y += this.vy * dt; this.z += this.vz * dt;
     this.solids();
     this.surface.sample(this.x, this.z, G);
@@ -597,7 +658,7 @@ export class Body {
       this.vx *= k; this.vz *= k;
     }
     this.setNormal(1 - Math.exp(-6 * dt));
-    if (this.time > 1.05 && this.y - G.y < 0.4) {
+    if (this.time > this.tune.fallTime && this.y - G.y < 0.4) {
       // Back on the board with whatever speed is left. No menu, no checkpoint.
       const h = Math.hypot(this.vx, this.vz);
       this.yaw = h > 1 ? Math.atan2(this.vx, -this.vz) : 0;
@@ -614,7 +675,7 @@ export class Body {
   private solids() {
     if (!this.obstacles) return;
     const hit = this.obstacles.collide(this);
-    if (hit > 13 && this.mode !== "tumble") this.tumble(hit);
+    if (hit > this.tune.solidHit && this.mode !== "tumble") this.tumble(hit);
     else if (hit > 2) this.events.push({ t: "bump", speed: hit });
   }
 
@@ -694,8 +755,13 @@ export class Autopilot {
       const eta = b.landingEta();
       if (this.skill > 0 && b.time > 0.15) {
         if (this.trick === 0) this.trick = eta > 1.25 ? (Math.sin(this.t * 7.3) > -0.2 ? 1 : 2) : -1;
-        if (this.trick === 1 && (Math.abs(b.flip) < 4.6) && eta > 0.35) i.pitch = -1;
-        if (this.trick === 2 && Math.abs(b.spin) < 5.2 && eta > 0.3) i.steer = 1;
+        // Go round again only if this rider on this board can finish before the sand arrives.
+        const more = (turned: number, rate: number, whole: number) => {
+          const part = turned % whole, left = (whole - part) / rate;
+          return part > 0.9 && part < whole * 0.74 ? eta > 0.3 : part <= 0.9 && left + 0.34 < eta;
+        };
+        if (this.trick === 1 && more(Math.abs(b.flip), b.tune.flipRate, Math.PI * 2)) i.pitch = -1;
+        if (this.trick === 2 && more(Math.abs(b.spin), b.tune.spinRate, Math.PI * 2)) i.steer = 1;
       }
     } else {
       i.steer = 0; i.pitch = 0; i.press = false;

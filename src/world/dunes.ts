@@ -1,5 +1,6 @@
 /** Terrain rendering: a quadtree of instanced patches displaced on the GPU, with crack-free morphing. */
 import { BufferAttribute, DynamicDrawUsage, Frustum, InstancedBufferAttribute, InstancedBufferGeometry, Matrix4, Mesh, Box3, type PerspectiveCamera, ShaderMaterial, Vector3 } from "three";
+import { SAND_GLSL } from "../gfx/sand.ts";
 import { COMMON_GLSL, SHADOW_GLSL, U } from "../gfx/shared.ts";
 import { GRADE } from "./terrain.ts";
 import { TERRAIN_GLSL, type TerrainUniforms } from "./terrainGLSL.ts";
@@ -33,7 +34,7 @@ void main() {
 const FRAG = /* glsl */ `
 ${COMMON_GLSL}
 ${SHADOW_GLSL}
-uniform vec3 uSandLit, uSandShade;
+${SAND_GLSL}
 varying vec3 vPos;
 varying vec4 vG;
 varying vec2 vBio;
@@ -42,80 +43,108 @@ void main() {
   vec3 V = uEye - vPos;
   float dist = length(V);
   V /= dist;
-  vec3 N = normalize(vec3(-vG.x, 1.0, -vG.y));
-  float slope = 1.0 - N.y;
+  vec3 G = normalize(vec3(-vG.x, 1.0, -vG.y)), N = G;
   vec2 wp = vPos.xz + uWorldOff;
+  float steep = length(vG.xy);
+  float salt = smoothstep(0.14, 0.42, -vBio.y), coral = smoothstep(0.14, 0.44, vBio.y);
+  // Steep faces are fresh avalanches: too loose to hold a ripple.
+  float slip = smoothstep(0.30, 0.50, steep) * (1.0 - salt);
 
-  // Wind ripples. They bend around the dunes because the noise bends them, and they fade before they alias.
-  float grain = 0.0;
+  vec4 n1 = texture2D(uNoise, wp * (32.0 / 4096.0)), n2 = texture2D(uNoise, wp * (24.0 / 4096.0)), n3 = texture2D(uNoise, wp * (5.0 / 4096.0));
+  float alb = 1.0, height = 0.5, grain = 0.0;
+  vec2 bend = vec2(0.0);
+
 #ifdef RIPPLES
-  float rf = 1.0 - smoothstep(9.0, 46.0, dist);
-  if (rf > 0.0) {
-    vec4 n1 = texture2D(uNoise, wp * (8.0 / 4096.0) * 4.0);
-    float ph = wp.y * 11.5 + (n1.r - 0.5) * 34.0 + vPos.x * 1.1 + vG.z * 1.6;
-    float fine = 1.0 - smoothstep(4.0, 20.0, dist);
-    float c = cos(ph) + 0.35 * cos(ph * 2.0 + 1.3);
-    float amt = (0.045 * fine + 0.018) * rf * (1.0 - smoothstep(0.1, 0.24, slope)) * (0.35 + n1.g * 1.1);
-    N = normalize(N + vec3((n1.g - 0.5) * 0.10 * rf, 0.0, c * amt));
-    grain = (texture2D(uNoise, wp * 1.5).b - 0.5) * (1.0 - smoothstep(3.0, 26.0, dist));
+  // Two sizes of ripple share one pattern. Noise and the shape of the dune bend the wind, so the lines bend too.
+  // Long bends only: a tight one folds the pattern over itself and reads as wood grain.
+  vec2 warp = (n3.rg - 0.5) * vec2(18.0, 22.0) + (n1.rg - 0.5) * 0.30 + vec2(0.0, vG.z * 0.16);
+  float hold = (1.0 - slip) * (1.0 - 0.94 * salt) * (1.0 - 0.55 * coral);
+  float big = (1.0 - smoothstep(60.0, 260.0, dist)) * hold * smoothstep(0.30, 0.62, n3.g + n2.r * 0.3);
+  if (big > 0.01) {
+    vec4 r = rippleAt((wp + warp + (n2.rg - 0.5) * 3.0) * (52.0 / 4096.0));
+    bend += r.xy * 0.075 * big;
+    alb *= 1.0 + (r.z - 0.45) * 0.05 * big;
+  }
+  float near = 1.0 - smoothstep(5.0, 40.0, dist);
+  near *= near;
+  if (near > 0.0) {
+    float patchy = 0.22 + 0.98 * smoothstep(0.30, 0.62, n2.r * 0.6 + n1.g * 0.4);
+    vec4 r = rippleAt((wp + warp) * (720.0 / 4096.0));
+    float k = near * hold * patchy;
+    bend += r.xy * (0.17 + 0.11 * (1.0 - smoothstep(4.0, 16.0, dist))) * k;
+    height = mix(0.5, r.z, k);
+    // Dark heavy grains settle in the troughs, pale ones ride the crests.
+    alb *= 1.0 + (r.z - 0.42) * 0.13 * k;
+    float fine = 1.0 - smoothstep(3.0, 17.0, dist);
+    if (fine > 0.0) {
+      vec4 g = texture2D(uRipple, wp * 1.25 + 0.37), g2 = texture2D(uRipple, wp.yx * 3.0);
+      grain = (g.a + g2.a - 1.0) * fine;
+      bend += (vec2(g.a, g2.a) - 0.5) * 0.14 * fine;
+    }
+  }
+#endif
+  // Slip faces: tongues of sand that ran and stopped.
+  if (slip > 0.01) {
+    float run = wp.y - wp.x * clamp(vG.x / max(abs(vG.y), 0.12), -1.2, 1.2) * 0.35;
+    vec2 q = vec2(run * (24.0 / 4096.0) + n2.g * 0.06, wp.x * (211.0 / 4096.0) + n1.r * 0.05);
+    float a = texture2D(uNoise, q).a, b = texture2D(uNoise, q + vec2(0.0, 0.006)).a, far = 1.0 - smoothstep(180.0, 700.0, dist);
+    bend.x += (a - b) * 0.75 * slip * far * smoothstep(0.34, 0.62, n1.r);
+    alb *= 1.0 + (a - 0.5) * 0.07 * slip * far;
+  }
+#ifdef RIPPLES
+  // Salt crust: plates that dried, shrank and pushed each other up at the edges.
+  if (salt > 0.01) {
+    float far = 1.0 - smoothstep(60.0, 260.0, dist);
+    vec2 q = (wp + (n1.rg - 0.5) * 3.4) * (176.0 / 4096.0);
+    vec4 c = texture2D(uCrust, q);
+    float ridge = 1.0 - smoothstep(0.0, 0.34, c.r), ex = texture2D(uCrust, q + vec2(0.003, 0.0)).r - c.r, ey = texture2D(uCrust, q + vec2(0.0, 0.003)).r - c.r;
+    bend += vec2(ex, ey) * -0.62 * ridge * salt * far * (0.35 + 0.65 * smoothstep(0.3, 0.6, n2.r));
+    alb *= 1.0 + salt * ((c.g - 0.5) * 0.10 * (0.4 + 0.6 * far) + ridge * 0.13 * far - smoothstep(0.10, 0.0, c.r) * 0.16 * far);
+  }
+  // Coral ground: broken shell trodden into the sand.
+  if (coral > 0.01 && dist < 70.0) {
+    vec4 c = texture2D(uCrust, wp * (640.0 / 4096.0)), c2 = texture2D(uCrust, wp.yx * (212.0 / 4096.0) + 0.3);
+    float bits = max(c.b, c2.b) * coral * smoothstep(0.36, 0.66, n1.g + 0.12) * (1.0 - smoothstep(24.0, 70.0, dist));
+    alb *= 1.0 + bits * (0.55 - 0.8 * step(0.86, c2.b));
+    bend += vec2(c.b - 0.2, c2.b - 0.2) * 0.35 * bits;
   }
 #endif
   // Broad undulation keeps middle distance from looking airbrushed.
-  vec4 n2 = texture2D(uNoise, wp * (24.0 / 4096.0));
-  N = normalize(N + vec3(n2.r - 0.5, 0.0, n2.g - 0.5) * 0.09 * (1.0 - smoothstep(200.0, 900.0, dist)));
+  bend += (n2.rg - 0.5) * 0.09 * (1.0 - smoothstep(200.0, 900.0, dist));
+  N = normalize(N + vec3(bend.x, 0.0, bend.y));
 
+  float lit;
   vec2 bake = bakeAt(vPos);
-  // Relief is lit as if it were twice as steep. Real dunes at noon are flat; painted ones are not.
-  vec3 Nx = normalize(vec3(N.x * 2.1, N.y, (N.z + 0.10) * 2.1));
-  float ndl = dot(Nx, uSunDir);
-  float geo = dot(normalize(vec3(-vG.x, 1.0, -vG.y)), uSunDir);
-  float cloudSh = 1.0 - 0.42 * uSkyMix.z * smoothstep(0.42, 0.68, texture2D(uNoise, (wp + uWind * uTime * -9.0) * (2.0 / 4096.0)).r) * uBakeRect.w;
-  float vis = mix(1.0, bake.x, uBakeRect.w) * propShadow(vPos) ;
-  // Wrapped a little: sand glows past the terminator.
-  float lit = smoothstep(0.02, 0.80, ndl) * smoothstep(-0.16, 0.05, geo) * vis * cloudSh * mix(1.0, uBakeRect.w, 0.75);
+  vec3 col = sandLight(vPos, N, G, V, bake, propShadow(vPos), cloudShade(wp), lit);
+  // Ripples shade their own troughs when the light is low.
+  col *= 1.0 + (height - 0.5) * 0.22;
 
-  // Riding into the sun would flatten every dune to one tone, so a painter's key a third of a turn round the sky models form.
-  vec3 key = normalize(vec3(uSunDir.x * 0.42 + uSunDir.z * 0.91, 0.42, uSunDir.z * 0.42 - uSunDir.x * 0.91));
-  float form = smoothstep(-0.10, 0.86, dot(Nx, key));
-  lit *= mix(0.46, 1.06, form);
-
-  // Regions: coral shallows, salt pans, and everything between.
-  vec3 coral = vec3(1.05, 0.86, 0.82), salt = vec3(1.02, 1.04, 1.05), ochre = vec3(1.04, 0.97, 0.84);
-  vec3 tint = mix(vec3(1.0), coral, smoothstep(0.08, 0.6, vBio.y));
-  tint = mix(tint, salt, smoothstep(0.1, 0.6, -vBio.y));
-  tint = mix(tint, ochre, smoothstep(0.1, 0.7, vBio.x));
-
-  vec3 shade = uSandShade * (0.74 + 0.34 * N.y);
-  // Hollows gather blue, crests gather light.
-  float hollow = bake.y * 2.0 - 1.0;
-  shade *= 1.0 + hollow * 0.22;
-  shade = mix(shade, uSky * 0.62 + shade * 0.38, 0.20 * clamp(N.y, 0.0, 1.0));
-  vec3 light = uSandLit * (0.90 + 0.16 * clamp(ndl, 0.0, 1.0) + 0.10 * max(hollow, -0.3));
-  vec3 col = mix(shade, light, lit);
-  // A saturated band right at the terminator, the way thin sand passes light.
-  float band = lit * (1.0 - lit) * 4.0;
-  col += uSandLit * uSandLit * vec3(0.34, 0.10, 0.03) * band * (0.35 + 0.65 * uFog.z) * 0.55;
-  // Back-lit crests.
-  float rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0) * pow(max(dot(-V, uSunDir), 0.0), 2.0);
-  col += uGlow * rim * 0.55 * (0.3 + 0.7 * vis) * uFog.z;
-  col *= tint;
-  col *= 1.0 + grain * 0.10;
+  // Colour drifts across the country: iron where it has lain long, pale where the wind is still sorting it.
+  float iron = smoothstep(0.38, 0.72, n3.r) - smoothstep(0.62, 0.30, n3.g);
+  vec3 tint = sandTint(vBio) * mix(vec3(1.0), iron > 0.0 ? vec3(1.05, 0.93, 0.84) : vec3(0.99, 1.02, 1.05), abs(iron) * 0.62);
+  col *= tint * (alb + (n2.g - 0.5) * 0.10 * (1.0 - smoothstep(300.0, 1400.0, dist)));
+  col *= 1.0 + grain * 0.17;
 #ifdef RIPPLES
   // Glints: a few grains catch the light as you move.
   if (dist < 60.0) {
     vec2 gp = wp * 30.0;
     vec4 gn = texture2D(uNoise, floor(gp) / 256.0 + 0.5 / 256.0);
     float tw = fract(gn.b * 7.0 + dot(V, vec3(3.0, 5.0, 4.0)) * 1.6 + gn.r * 3.0);
-    float gl = step(0.982, gn.b) * smoothstep(0.93, 1.0, tw) * smoothstep(0.5, 0.1, length(fract(gp) - 0.5));
-    col += (uLight + uGlow) * gl * 1.1 * (0.25 + 0.75 * lit) * (1.0 - smoothstep(8.0, 34.0, dist));
+    float gl = step(0.976 - 0.02 * salt, gn.b) * smoothstep(0.93, 1.0, tw) * smoothstep(0.5, 0.1, length(fract(gp) - 0.5));
+    col += (uLight + uGlow) * gl * 1.15 * (0.25 + 0.75 * lit) * (1.0 - smoothstep(8.0, 34.0, dist));
   }
 #endif
-  // Sand smoking off the ground in long threads when the wind is up.
-  float wind = uFog.w * 0.9 + 0.12;
-  vec2 sp = wp * vec2(1.0 / 26.0, 1.0 / 210.0);
-  float smoke = texture2D(uNoise, vec2(sp.y * 1.0 + uTime * 0.075 * (1.0 + uFog.w), sp.x)).a * texture2D(uNoise, wp * (12.0 / 4096.0) + vec2(0.0, uTime * 0.03)).r;
-  smoke = smoothstep(0.30, 0.52, smoke) * wind * smoothstep(10.0, 50.0, dist);
-  col = mix(col, mix(uSandShade, uSandLit, 0.35 + 0.5 * lit) * 1.12 + uGlow * 0.05, smoke * 0.7);
+  // Sand running over the ground in long threads when the wind is up. They come in gusts, and they snake.
+  float gust = smoothstep(0.34, 1.0, uSkyMix.w) * 0.6 + uFog.w * 0.75;
+  if (gust > 0.02 && dist < 520.0) {
+    float wave = smoothstep(0.34, 0.66, texture2D(uNoise, wp * (7.0 / 4096.0) + vec2(0.0, uTime * 0.021)).r + uFog.w * 0.12);
+    float sway = (texture2D(uNoise, wp * (26.0 / 4096.0) + vec2(0.0, uTime * 0.034)).r - 0.5) * 11.0, run = uTime * (0.11 + 0.09 * uFog.w);
+    float t0 = texture2D(uNoise, vec2(wp.y * (34.0 / 4096.0) + run, (wp.x + sway) * (74.0 / 4096.0))).a;
+    float t1 = texture2D(uNoise, vec2(wp.y * (61.0 / 4096.0) + run * 2.3, (wp.x + sway * 0.7) * (133.0 / 4096.0) + 0.37)).a;
+    float thread = smoothstep(0.50, 0.78, t0 * 0.6 + t1 * 0.55) * wave * gust * smoothstep(1.5, 9.0, dist) * (1.0 - smoothstep(260.0, 520.0, dist));
+    // Lit like sand, but hanging just above it, so it catches a little more of the sun.
+    col = mix(col, mix(uSandShade * 1.05, uSandLit * 1.10, 0.30 + 0.6 * lit) + uGlow * 0.07 * uFog.z, thread * 0.72);
+  }
 
   col += col * lamps(vPos, N) * 2.2;
 

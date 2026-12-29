@@ -12,7 +12,7 @@ import {
 } from "../shared/protocol.ts";
 
 interface Player {
-  id: number; token: string; name: string; rider: string;
+  id: number; token: string; name: string; rider: string; board: string; paint: number;
   ws: WebSocket | null; awaySince: number;
   /** Latest packed motion, forwarded verbatim. */
   motion: Uint8Array; fresh: boolean; hasMotion: boolean; seq: number;
@@ -125,7 +125,7 @@ export class Rooms {
       p.ws = ws;
       if (old && old !== ws) old.close(4002, "replaced");
       p.name = cleanName(m.name);
-      p.rider = cleanRider(m.rider);
+      Object.assign(p, cleanLook(m));
     } else {
       if (room.players.size >= MAX_PLAYERS) {
         // Someone who has been gone a while gives up their seat to someone who is here.
@@ -136,7 +136,7 @@ export class Rooms {
       let id = room.nextId;
       while (room.players.has(id)) id = (id % 250) + 1;
       room.nextId = (id % 250) + 1;
-      p = { id, token: randomBytes(18).toString("base64url"), name: cleanName(m.name), rider: cleanRider(m.rider), ws, awaySince: 0, motion: new Uint8Array(MOTION_BYTES), fresh: false, hasMotion: false, seq: -1, budget: 60, budgetAt: this.now(), callAt: 0 };
+      p = { id, token: randomBytes(18).toString("base64url"), name: cleanName(m.name), ...cleanLook(m), ws, awaySince: 0, motion: new Uint8Array(MOTION_BYTES), fresh: false, hasMotion: false, seq: -1, budget: 60, budgetAt: this.now(), callAt: 0 };
       room.players.set(p.id, p);
     }
     p.seq = -1;
@@ -174,7 +174,7 @@ export class Rooms {
         break;
       case "look":
         me.name = cleanName(m.name);
-        me.rider = cleanRider(m.rider);
+        Object.assign(me, cleanLook(m));
         this.cast(room, { t: "look", p: info(me) }, me.id);
         break;
       case "call": {
@@ -275,8 +275,10 @@ export class Rooms {
   }
 }
 
-const info = (p: Player): PlayerInfo => ({ id: p.id, name: p.name, rider: p.rider, ...(p.ws ? {} : { away: true }) });
-const cleanRider = (r: unknown) => (/^[a-z]{2,12}$/.test(String(r)) ? String(r) : "oru");
+const info = (p: Player): PlayerInfo => ({ id: p.id, name: p.name, rider: p.rider, board: p.board, paint: p.paint, ...(p.ws ? {} : { away: true }) });
+const cleanId = (v: unknown, or: string) => (typeof v === "string" && /^[a-z]{2,12}$/.test(v) ? v : or);
+/** The server does not know the cast, only what a sane name for one looks like. Clients fall back if they do not either. */
+const cleanLook = (m: { rider?: unknown; board?: unknown; paint?: unknown }) => ({ rider: cleanId(m.rider, "oru"), board: cleanId(m.board, "drift"), paint: Number.isInteger(m.paint) && (m.paint as number) >= 0 && (m.paint as number) < 8 ? (m.paint as number) : 0 });
 const send = (ws: WebSocket, m: ServerMsg) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
 const pack = (ps: Player[]) => {
   const b = new Uint8Array(2 + ps.length * (MOTION_BYTES + 1));

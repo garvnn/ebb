@@ -1,13 +1,14 @@
 /** The desert as seen: scene, sky, light, streaming world and the frame that draws them. Knows no rules. */
 import { Scene, Vector3, Vector4, WebGLRenderer } from "three";
 import { PRESETS, type Quality, ResolutionGovernor } from "../core/quality.ts";
-import { damp } from "../core/math.ts";
+import { damp, smooth } from "../core/math.ts";
 import { Motes, Particles } from "../gfx/particles.ts";
 import { Pipeline } from "../gfx/pipeline.ts";
 import { PropShadow } from "../gfx/shadow.ts";
 import { initShared, U, WORLD_TILE } from "../gfx/shared.ts";
 import { Atmosphere, type Weather } from "../world/atmosphere.ts";
 import { DuneBake } from "../world/bake.ts";
+import { DustDevils } from "../world/devils.ts";
 import { Dunes } from "../world/dunes.ts";
 import { Lamps, type LightView, MoonJellies, SeaGlass, SkyRays } from "../world/life.ts";
 import { Places } from "../world/places.ts";
@@ -32,6 +33,7 @@ export class Stage {
   readonly glass = new SeaGlass();
   readonly jellies = new MoonJellies();
   readonly places: Places;
+  readonly devils: DustDevils;
   readonly world: World;
   terrain: Terrain;
   quality!: Quality;
@@ -53,6 +55,7 @@ export class Stage {
   private motes!: Motes;
   private canvas: HTMLCanvasElement;
   private moved = true;
+  private clock = 0;
   private sun = new Vector4();
   private v = new Vector3();
 
@@ -68,6 +71,7 @@ export class Stage {
     const q = PRESETS[quality(this.gl.getContext() as WebGL2RenderingContext)];
     this.places = new Places(this.scene, this.terrain, this.tu, q.name === "low" ? 1250 : 1700, q.name !== "low");
     this.lamps = new Lamps(this.scene);
+    this.devils = new DustDevils(this.scene);
     this.scene.add(this.sky.mesh, this.tide.mesh, this.glass.mesh, this.jellies.mesh, this.rays.mesh);
     this.setQuality(q.name);
     addEventListener("resize", () => this.resize());
@@ -105,6 +109,8 @@ export class Stage {
     this.moved = true;
   }
 
+  private high = (x: number, z: number) => this.terrain.height(x, z);
+
   resize() {
     const w = innerWidth, h = innerHeight, k = Math.min(devicePixelRatio || 1, this.quality.maxDpr) * this.governor.scale;
     this.gl.setSize(Math.max(2, Math.round(w * k)), Math.max(2, Math.round(h * k)), false);
@@ -114,11 +120,12 @@ export class Stage {
 
   /** Advances light, weather and tide. Must run before anything asks where the ground is. */
   air(clock: number) {
+    this.clock = clock;
     const w = this.weatherLock ? Object.assign(this.weather, this.weatherLock) : weatherAt(this.terrain.seed, clock, this.atmo.tod, this.weather);
     this.atmo.update(clock, w);
     this.world.setTide(this.atmo.tod, clock);
     this.tide.update(this.world.presence);
-    U.uSkyMix.value.w = 1;
+    U.uSkyMix.value.w = w.wind;
   }
 
   private recentre(x: number, z: number) {
@@ -137,9 +144,12 @@ export class Stage {
     this.time += dt;
     U.uTime.value = this.time;
     this.recentre(x, z);
+    this.ps.eyeV.value.set(vx, 0, vz);
     const { ox, oy, oz, places, time } = this;
     places.update(x, z, ox, oy, oz, dt, this.moved);
     this.moved = false;
+    this.devils.update(this.terrain.seed, this.clock, smooth(0.05, 0.4, this.atmo.sunElevation) * (1 - this.weather.dust), x, z, ox, oy, oz, this.high);
+    places.devils = this.devils.now;
     this.glass.update(places, x, y, z, ox, oy, oz, time, dt, onTake);
     this.jellies.update(places, x, z, ox, oy, oz, time, dt);
     this.lamps.update(lights, ox, oy, oz, time, this.atmo.night, this.weather.dust, dt);

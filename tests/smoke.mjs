@@ -1,4 +1,5 @@
 /** Boots the production build and treats it badly: `npm run build && npm run test:build`. */
+import { PROTOCOL } from "../shared/protocol.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
@@ -30,10 +31,10 @@ try {
   for (const path of ["/other", "//"]) { const u = await raw(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`); assert.ok(u.closed, "left a stray socket open"); }
   pass("closes sockets it does not serve");
 
-  const a = await socket(), hello = (room) => JSON.stringify({ t: "hello", v: 1, room, name: "A", rider: "oru" });
+  const a = await socket(), hello = (room) => JSON.stringify({ t: "hello", v: PROTOCOL, room, name: "A", rider: "oru" });
   a.send(hello("MORELA")); await until(() => a.msgs.some((m) => m.t === "welcome"), "welcome");
   const trap = { toString: 1, valueOf: 1 };
-  for (const bad of ["{", "null", "[]", "7", JSON.stringify({ t: "hello", v: 1, room: trap, name: trap }), JSON.stringify({ t: "hello", v: 99 })]) { const w = await socket(); w.on("error", () => {}); w.send(bad); }
+  for (const bad of ["{", "null", "[]", "7", JSON.stringify({ t: "hello", v: PROTOCOL, room: trap, name: trap }), JSON.stringify({ t: "hello", v: 99 })]) { const w = await socket(); w.on("error", () => {}); w.send(bad); }
   for (const bad of [{ t: "lit", key: trap }, { t: "call", n: trap }, { t: "race", from: null, to: 3 }, { t: "raceDone", id: trap, time: trap }, { t: "look", name: trap, rider: trap }]) { const w = await socket(); w.on("error", () => {}); w.send(hello("MORELB")); await until(() => w.msgs.length, "second welcome"); w.send(JSON.stringify(bad)); w.send(Buffer.alloc(58, 255)); w.send(Buffer.alloc(3)); }
   const big = await socket(); big.on("error", () => {}); big.send("x".repeat(9000));
   await new Promise((r) => setTimeout(r, 300));

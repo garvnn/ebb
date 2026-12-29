@@ -27,6 +27,8 @@ export const LAYERS = [
   [1 / 150, 1 / 120, 219, 37], // 7 chop amplitude
   [1 / 880, 1 / 700, 73, 149], // 8 channel warp
   [1 / 1500, 1 / 1250, 157, 233], // 9 broad relief
+  [1 / 470, 1 / 620, 41, 113], // 10 ridge warp
+  [1 / 520, 1 / 780, 197, 61], // 11 ridge amplitude
 ] as const;
 
 /** Wave trains: phase = x*kx + s*ks + warp (in turns). */
@@ -35,12 +37,16 @@ export const WAVES = [
   [0.0016, 1 / 131], // medium dunes
   [0.0065, 1 / 43], // chop
   [1 / 270, 0], // channels running downhill
+  [1 / 230, 1 / 610], // ridges: long knife edges that lead away downhill
 ] as const;
 
 export const SHAPE = {
   megaAmp: 34, megaSkew: 0.5, megaWarp: 0.62,
   medAmp: 11, medSkew: 0.56, medWarp: 0.6,
   chopAmp: 1.5, chopSkew: 0.35, chopWarp: 0.5,
+  ridgeAmp: 9, ridgeSkew: 0.42, ridgeWarp: 0.5, ridgeKnife: 0.8,
+  // How much each train swells and sinks along its length. This is what gives a skyline peaks and saddles.
+  megaMean: 0.72, megaVary: 0.6, medMean: 0.6, medVary: 0.72,
   chanAmp: 17, chanSkew: 0.0, chanWarp: 0.85,
   relief: 26,
   edge: 0.17, megaKnife: 0.55, medKnife: 0.6, chopKnife: 0.25, chanKnife: 0.2,
@@ -143,7 +149,7 @@ export class Terrain {
 
     // Mega dunes.
     this.noise(3, x, s);
-    let m = 0.72 + 0.42 * this.v, mx = 0.42 * this.vx, ms = 0.42 * this.vs;
+    let m = SHAPE.megaMean + SHAPE.megaVary * this.v, mx = SHAPE.megaVary * this.vx, ms = SHAPE.megaVary * this.vs;
     this.noise(2, x, s);
     this.wave(0, x, s, SHAPE.megaWarp, SHAPE.megaSkew, SHAPE.megaKnife);
     let k = SHAPE.megaAmp * swell * (1 - 0.45 * chan), kD: number = SHAPE.megaAmp;
@@ -155,7 +161,7 @@ export class Terrain {
 
     // Medium dunes: the rhythm section. Fade out on the pans.
     this.noise(5, x, s);
-    m = 0.62 + 0.55 * this.v; mx = 0.55 * this.vx; ms = 0.55 * this.vs;
+    m = SHAPE.medMean + SHAPE.medVary * this.v; mx = SHAPE.medVary * this.vx; ms = SHAPE.medVary * this.vs;
     this.noise(4, x, s);
     this.wave(1, x, s, SHAPE.medWarp, SHAPE.medSkew, SHAPE.medKnife);
     kD = SHAPE.medAmp;
@@ -187,6 +193,20 @@ export class Terrain {
     h += SHAPE.chanAmp * chan * this.w;
     hx += SHAPE.chanAmp * (dChan * bx * this.w + chan * this.wx);
     hs += SHAPE.chanAmp * (dChan * bs * this.w + chan * this.ws);
+
+    // Ridges: patchy, and gone where channels or pans have the ground.
+    this.noise(11, x, s);
+    t = Math.min(Math.max((this.v + 0.25) / 0.9, 0), 1);
+    c = t * t * (3 - 2 * t);
+    const dr = (6 * t * (1 - t)) / 0.9, rx = dr * this.vx, rs = dr * this.vs;
+    this.noise(10, x, s);
+    this.wave(4, x, s, SHAPE.ridgeWarp, SHAPE.ridgeSkew, SHAPE.ridgeKnife);
+    const free = 1 - 0.85 * chan - 0.7 * pan;
+    k = SHAPE.ridgeAmp * free;
+    const dFree = SHAPE.ridgeAmp * (-0.85 * dChan - 0.7 * dPan);
+    h += k * c * this.w;
+    hx += dFree * bx * c * this.w + k * rx * this.w + k * c * this.wx;
+    hs += dFree * bs * c * this.w + k * rs * this.w + k * c * this.ws;
 
     o.h = h;
     o.y = h - GRADE * s;

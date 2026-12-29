@@ -4,11 +4,11 @@ import type { Motion, PlayerInfo } from "../../shared/protocol.ts";
 import type { Sound } from "../audio/audio.ts";
 import { clamp, damp, smooth } from "../core/math.ts";
 import { RemoteRider } from "../net/remote.ts";
-import type { Body } from "../rider/body.ts";
-import { riderById } from "../rider/cast.ts";
-import { RideFx } from "../rider/fx.ts";
+import { type Body, underfoot } from "../rider/body.ts";
+import { lookOf } from "../rider/loadout.ts";
+import { type Footing, RideFx } from "../rider/fx.ts";
 import { RiderModel } from "../rider/model.ts";
-import { Wake } from "../rider/wake.ts";
+import { cutOf, Wake } from "../rider/wake.ts";
 import type { Mark } from "../ui/ui.ts";
 import type { Stage } from "./stage.ts";
 
@@ -19,6 +19,10 @@ export class Friends {
   private stage: Stage;
   private sound: Sound;
   private p = new Vector3();
+  private g = { y: 0, dx: 0, dz: 0, h: 0, a: 0, b: 0, wet: 0 };
+  private foot: Footing = { soft: 0, crust: 0, coral: 0, wet: 0 };
+  /** The nearest board other than your own: how loud, and which side. */
+  beside = 0; side = 0;
   constructor(stage: Stage, sound: Sound) { this.stage = stage; this.sound = sound; }
 
   get infos() { return [...this.all.values()].map((f) => f.info); }
@@ -31,10 +35,15 @@ export class Friends {
   }
   add(info: PlayerInfo) {
     const old = this.all.get(info.id);
-    if (old && old.info.rider === info.rider) { old.info = info; return; }
-    const def = riderById(info.rider);
-    if (old) { old.model.dispose(); old.model = new RiderModel(def); old.wake.setColor(def.wake); old.fx.setColor(def.wake); old.info = info; this.stage.scene.add(old.model.root); return; }
-    const f: Friend = { info, r: new RemoteRider(), model: new RiderModel(def), wake: new Wake(def.wake), fx: new RideFx(def.wake), called: 9, fade: 0 };
+    const { rider, board, paint } = lookOf(info);
+    if (old) {
+      if (old.info.rider !== info.rider) { old.model.dispose(); old.model = new RiderModel(rider, board, info.paint); this.stage.scene.add(old.model.root); }
+      else if (old.info.board !== info.board || old.info.paint !== info.paint) old.model.setBoard(board, info.paint);
+      old.wake.set(board.trail, paint.wake); old.fx.setColor(paint.wake);
+      old.info = info;
+      return;
+    }
+    const f: Friend = { info, r: new RemoteRider(), model: new RiderModel(rider, board, info.paint), wake: new Wake(board.trail, paint.wake), fx: new RideFx(paint.wake), called: 9, fade: 0 };
     f.model.root.visible = false;
     this.stage.scene.add(f.model.root, f.wake.mesh);
     this.all.set(info.id, f);
@@ -50,6 +59,7 @@ export class Friends {
 
   update(clock: number, dt: number) {
     const S = this.stage, { ox, oy, oz } = S;
+    this.beside = 0;
     for (const f of this.all.values()) {
       const r = f.r;
       f.called += dt;
@@ -59,15 +69,16 @@ export class Friends {
       const d = Math.hypot(r.x - S.eye.x, r.z - S.eye.z), show = d < 900;
       f.fade = damp(f.fade, 1, 3, dt);
       f.model.root.visible = show && !f.info.away;
-      f.wake.add(r.x, r.z, S.world, r.mode === "ground" && !f.info.away, 0.24 + r.slip * 0.25, 0.7 + r.slip * 0.3, r.flow ** 2, r.vx, r.vz);
-      f.wake.mesh.visible = d < 1400;
-      if (f.wake.mesh.visible) f.wake.flush(ox, oy, oz);
+      f.wake.add(r.x, r.z, S.world, r.mode === "ground" && !f.info.away, ...cutOf(r), r.vx, r.vz, -Math.sign(r.lean) * Math.min(1, r.slip));
+      if (d < 1400) f.wake.flush(ox, oy, oz); else f.wake.mesh.visible = false;
       if (!f.model.root.visible) { r.landed = 0; continue; }
       f.model.update(r, dt, S.time, r.x - ox, r.y - oy, r.z - oz, S.world.height(r.x, r.z));
-      if (d < 260) f.fx.ride(r, f.model.tail, S.ps, dt, S.quality.spray * (d < 90 ? 0.8 : 0.35), r.wet);
+      if (d < 260) { underfoot(S.world.sample(r.x, r.z, this.g), this.foot); this.foot.wet = r.wet; f.model.rough = (this.foot.crust * 0.45 + this.foot.coral) * (1 - r.wet); f.fx.ride(r, f.model, this.foot, S.ps, dt, S.quality.spray * (d < 90 ? 0.8 : 0.35)); }
+      const loud = r.mode === "ground" ? smooth(4, 26, Math.hypot(r.vx, r.vz)) * (0.6 + 0.8 * Math.abs(r.slip)) / (1 + (d / 9) ** 2) : 0;
+      if (loud > this.beside) { this.beside = Math.min(1, loud); this.side = this.pan(r.x, r.z); }
       if (r.landed > 0.12 && d < 220) {
-        f.fx.burst(r.x - ox, r.y - oy, r.z - oz, r.vx, r.vz, r.landed, S.ps, S.quality.spray);
-        this.sound.land(r.landed * 20, false, this.pan(r.x, r.z), 1 / (1 + d / 18));
+        f.fx.burst(r.x - ox, r.y - oy, r.z - oz, r.vx, r.vz, r.landed, this.foot, S.ps, S.quality.spray);
+        this.sound.land(r.landed * 20, false, this.pan(r.x, r.z), 1 / (1 + d / 18), this.foot, f.model.def.weight);
       }
       r.landed = 0;
     }

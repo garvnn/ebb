@@ -15,9 +15,12 @@
     "test": "npm run test:unit && npm run test:sim",
     "test:unit": "node --test \"tests/unit/*.test.ts\"",
     "test:sim": "node tests/sim/ride.ts",
+    "test:balance": "node tests/sim/balance.ts",
     "test:build": "node tests/smoke.mjs",
     "test:rooms": "node tests/browser/multi.mjs",
     "test:parity": "node tests/browser/parity.mjs",
+    "test:pairs": "node tests/browser/pairs.mjs",
+    "test:gpu": "node tests/browser/gpu.mjs",
     "bots": "node tests/bots.ts",
     "test:soak": "node tests/browser/soak.mjs",
     "tour": "node tests/browser/tour.mjs"

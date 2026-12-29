@@ -2,10 +2,10 @@
 import type { QualitySetting } from "./quality.ts";
 
 export interface Save {
-  name: string; rider: string; glass: number; best: number; lamps: number; seen: string[];
+  name: string; rider: string; board: string; /** Chosen paint for each board. */ paints: Record<string, number>; glass: number; best: number; lamps: number; seen: string[];
   music: number; effects: number; muted: boolean; quality: QualitySetting; calm: boolean; rides: number;
 }
-const DEFAULT: Save = { name: "", rider: "oru", glass: 0, best: 0, lamps: 0, seen: [], music: 0.7, effects: 0.85, muted: false, quality: "auto", calm: matchMediaSafe("(prefers-reduced-motion: reduce)"), rides: 0 };
+const DEFAULT: Save = { name: "", rider: "oru", board: "drift", paints: {}, glass: 0, best: 0, lamps: 0, seen: [], music: 0.7, effects: 0.85, muted: false, quality: "auto", calm: matchMediaSafe("(prefers-reduced-motion: reduce)"), rides: 0 };
 function matchMediaSafe(q: string) { try { return matchMedia(q).matches; } catch { return false; } }
 const KEY = "ebb.save.1";
 

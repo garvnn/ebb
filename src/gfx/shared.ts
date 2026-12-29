@@ -2,6 +2,7 @@
 import { Color, DataTexture, LinearFilter, LinearMipmapLinearFilter, Matrix4, RepeatWrapping, RGBAFormat, type Texture, UnsignedByteType, Vector2, Vector3, Vector4 } from "three";
 import { mulberry } from "../core/math.ts";
 import { GRADE } from "../world/terrain.ts";
+import { makeCrust, makeRipples } from "./sand.ts";
 
 export const WORLD_TILE = 4096;
 
@@ -56,9 +57,11 @@ export const U = {
   uSandShade: { value: new Color() },
   /** density, height falloff, glow strength, dust */
   uFog: { value: new Vector4(1 / 1100, 26, 1, 0) },
-  /** night, stars, cloud cover, lamp glow */
+  /** night, stars, cloud cover, wind */
   uSkyMix: { value: new Vector4() },
   uNoise: { value: null as Texture | null },
+  uRipple: { value: null as Texture | null },
+  uCrust: { value: null as Texture | null },
   uBake: { value: null as Texture | null },
   /** centre x, centre z, 1/size, strength */
   uBakeRect: { value: new Vector4(0, 0, 1, 0) },
@@ -77,10 +80,14 @@ export const U = {
   uTideT: { value: 0 },
   uTideCol: { value: new Color("#5ff2e0") },
   uWind: { value: new Vector2(0, -1) },
+  /** Soft light on figures only, so a rider can be chosen by night. */
+  uFill: { value: 0 },
 };
 
 export const initShared = () => {
   U.uNoise.value = makeNoise();
+  U.uRipple.value = makeRipples();
+  U.uCrust.value = makeCrust();
 };
 
 export const COMMON_GLSL = /* glsl */ `

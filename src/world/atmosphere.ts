@@ -105,7 +105,7 @@ export class Atmosphere {
     this.keyStrength = (useSun ? sunUp : moonUp) * (1 - 0.65 * w.dust) * (1 - 0.35 * smooth(0.5, 1, w.cloud));
     U.uSunDir.value.copy(useSun ? this.sunDir : this.moonDir);
     const dens = lerp(KEYS[i].density, KEYS[i + 1].density, k), glowK = lerp(KEYS[i].glowK, KEYS[i + 1].glowK, k);
-    U.uFog.value.set((dens / 1750) * (1 + 0.5 * w.mist + 6.5 * w.dust), 24 + 14 * w.mist, glowK * (useSun ? 1 : 0.8) * (1 - 0.4 * w.dust), w.dust);
+    U.uFog.value.set((dens / 1750) * (1 + 0.5 * w.mist + 9.5 * w.dust), 24 + 14 * w.mist, glowK * (useSun ? 1 : 0.8) * (1 - 0.4 * w.dust), w.dust);
     U.uSkyMix.value.set(this.night, this.night * (1 - 0.8 * w.cloud) * (1 - w.dust), w.cloud, 0);
     return this;
   }

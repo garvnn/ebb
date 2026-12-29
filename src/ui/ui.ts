@@ -3,7 +3,7 @@ import { cleanCode, type PlayerInfo, type RaceInfo, validCode } from "../../shar
 import { damp } from "../core/math.ts";
 import { persist, save } from "../core/save.ts";
 import type { QualitySetting } from "../core/quality.ts";
-import { CAST } from "../rider/cast.ts";
+import { Picker, type PickerHooks } from "./picker.ts";
 import type { Status } from "../net/session.ts";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", html = "") => { const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; };
@@ -13,15 +13,13 @@ const I = {
   menu: `<svg viewBox="0 0 24 24"><path d="M5 8c4.500-2 9.500 2 14 0M5 16c4.500-2 9.500 2 14 0"/></svg>`,
   sound: `<svg viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6L7 10zM16 9c1.500 1.800 1.500 4.200 0 6M18.500 6.500c3 3.200 3 7.800 0 11"/></svg>`,
   mute: `<svg viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6L7 10zM16 9.500l5 5M21 9.500l-5 5"/></svg>`,
-  left: `<svg viewBox="0 0 24 24"><path d="M15 4 7 12l8 8"/></svg>`,
-  right: `<svg viewBox="0 0 24 24"><path d="m9 4 8 8-8 8"/></svg>`,
   sing: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.500"/><path d="M6.500 17.500a8 8 0 0 1 0-11M17.500 6.500a8 8 0 0 1 0 11M3.500 20.500a12.500 12.500 0 0 1 0-17M20.500 3.500a12.500 12.500 0 0 1 0 17"/></svg>`,
 };
 
 export interface UiHooks {
   ride(): void; host(): void; join(code: string): void; leaveRoom(): void; resume(): void; quit(): void;
   goFriend(): void; race(): void; raceJoin(): void; call(): void; menu(): void;
-  rider(id: string): void; name(n: string): void; volumes(): void; quality(q: QualitySetting): void; tick(up?: boolean): void;
+  /** Everything the choosing screen needs. */ pick: Omit<PickerHooks, "tick" | "done">; name(n: string): void; volumes(): void; quality(q: QualitySetting): void; tick(up?: boolean): void;
 }
 export type Screen = "boot" | "title" | "ride" | "pause" | "friends" | "riders" | "settings";
 export interface Mark { id: string; kind: "friend" | "light"; label: string; sub: string; x: number; y: number; show: number; /** -1 left, 1 right, 0 in view. */ edge: number }
@@ -35,7 +33,7 @@ export class Ui {
   private marks = new Map<string, { n: HTMLElement; x: number; y: number; edge: number; k: number }>();
   private timers: Record<string, number> = {};
   private room = ""; private status: Status = "solo"; private friends: PlayerInfo[] = [];
-  private pickI = 0;
+  readonly picker: Picker;
   private glassShown = -1;
   device = "keys";
   hidden = false;
@@ -62,7 +60,8 @@ export class Ui {
     add("veil", el("div", "veil hide"));
     this.title(add("title", el("div", "title hide")));
     add("panel", el("div", "panel hide"));
-    this.riders(add("pick", el("div", "pick hide")));
+    this.picker = new Picker({ ...hooks.pick, tick: hooks.tick, done: () => this.goBack() });
+    add("pick", this.picker.node);
     add("toast", el("div", "toast")).setAttribute("role", "status");
     const icons = add("icons", el("div", "icons hide"));
     const snd = el("button", "icon"), menu = el("button", "icon", I.menu);
@@ -92,15 +91,15 @@ export class Ui {
     m.replaceChildren();
     if (invite) { b(`Join ${invite}`, () => this.hooks.join(invite), "go"); b("Ride alone instead", () => this.hooks.ride()); }
     else { b("Ride", () => this.hooks.ride(), "go"); b("Ride with friends", () => { this.hooks.tick(); this.show("friends"); }); }
-    b("Choose your rider", () => { this.hooks.tick(); this.show("riders"); });
+    b("Rider and board", () => { this.hooks.tick(); this.show("riders"); });
     b("Settings", () => { this.hooks.tick(); this.show("settings"); });
   }
 
   show(s: Screen) {
     if (s === "friends" || s === "riders" || s === "settings") { if (this.screen === "title" || this.screen === "pause") this.back = this.screen; }
     // Trying on a rider you have not met yet does not mean you leave as them.
-    if (this.screen === "riders" && s !== "riders") this.hooks.rider(save.rider);
     this.screen = s;
+    this.picker.show(s === "riders");
     const on = (k: string, v: boolean) => this.e[k].classList.toggle("hide", !v);
     on("boot", s === "boot"); on("title", s === "title"); on("hud", s === "ride" && !this.hidden); on("pick", s === "riders");
     on("panel", s === "pause" || s === "friends" || s === "settings"); on("veil", s === "pause" || s === "friends" || s === "settings" || s === "title"); this.e.veil.classList.toggle("thin", s === "title");
@@ -111,7 +110,6 @@ export class Ui {
     if (s === "pause") this.pause();
     if (s === "friends") this.friendsPanel();
     if (s === "settings") this.settings();
-    if (s === "riders") { this.pickI = Math.max(0, CAST.findIndex((c) => c.id === save.rider)); this.paintPick(); }
     if (s !== "ride") (document.activeElement as HTMLElement | null)?.blur?.();
   }
   goBack() { this.hooks.tick(false); if (this.back === "title") this.show("title"); else this.show("pause"); }
@@ -130,7 +128,7 @@ export class Ui {
     l.append(this.btn(live ? `Room ${this.room}` : "Invite friends", () => this.show("friends"), "", live ? `${this.friends.length + 1} riding` : "This desert becomes a room they can join"));
     if (this.friends.some((f) => !f.away)) l.append(this.btn("Fly to a friend", () => { H.resume(); H.goFriend(); }));
     l.append(this.btn("Race to the next light", () => { H.resume(); H.race(); }));
-    l.append(this.btn("Choose your rider", () => this.show("riders")), this.btn("Settings and controls", () => this.show("settings")), this.btn("Leave the desert", () => H.quit()));
+    l.append(this.btn("Rider and board", () => this.show("riders")), this.btn("Settings and controls", () => this.show("settings")), this.btn("Leave the desert", () => H.quit()));
     p.append(l);
   }
 
@@ -198,26 +196,6 @@ export class Ui {
     const sets = el("div");
     sets.append(range("Music", "music"), range("Sounds", "effects"), q, c);
     p.append(sets, keys, this.btn("Back", () => this.goBack(), "pill"));
-  }
-
-  private riders(n: HTMLElement) {
-    const nav = el("div", "nav"), step = (d: number) => { this.pickI = (this.pickI + d + CAST.length) % CAST.length; this.hooks.tick(d > 0); this.paintPick(); };
-    const l = el("button", "arrow", I.left), r = el("button", "arrow", I.right), ok = el("button", "pill", "Ride as them");
-    l.setAttribute("aria-label", "Previous rider"); r.setAttribute("aria-label", "Next rider");
-    l.onclick = () => step(-1); r.onclick = () => step(1);
-    ok.onclick = () => { const c = CAST[this.pickI]; if (save.glass < c.cost) return; save.rider = c.id; persist(); this.hooks.rider(c.id); this.goBack(); };
-    addEventListener("keydown", (e) => { if (this.screen !== "riders") return; if (e.code === "ArrowLeft" || e.code === "KeyA") step(-1); if (e.code === "ArrowRight" || e.code === "KeyD") step(1); if (e.code === "Enter" && e.target === document.body) ok.click(); });
-    this.e.pickName = el("h2"); this.e.pickText = el("p"); this.e.pickOk = ok;
-    nav.append(l, ok, r);
-    n.append(this.e.pickName, this.e.pickText, nav);
-  }
-  private paintPick() {
-    const c = CAST[this.pickI], locked = save.glass < c.cost;
-    this.e.pickName.textContent = c.name;
-    this.e.pickText.textContent = locked ? `Joins you after ${c.cost} pieces of sea glass. You have ${save.glass}.` : c.blurb;
-    (this.e.pickOk as HTMLButtonElement).disabled = locked;
-    this.e.pickOk.textContent = locked ? "Not yet" : `Ride as ${c.name}`;
-    this.hooks.rider(c.id);
   }
 
   setDevice(d: string) { this.device = d; this.e.touch.classList.toggle("hide", d !== "touch"); }

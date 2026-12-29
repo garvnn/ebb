@@ -7,7 +7,9 @@ import { WebSocket } from "ws";
 import { KIND_MOTION, KIND_SNAPSHOT, MOTION_BYTES, newMotion, PROTOCOL, readMotion, SEND_HZ, type ServerMsg, writeMotion } from "../shared/protocol.ts";
 import { hashString } from "../src/core/math.ts";
 import { Autopilot, Body, STEP } from "../src/rider/body.ts";
+import { BOARDS } from "../src/rider/boards.ts";
 import { CAST } from "../src/rider/cast.ts";
+import { tuneFor } from "../src/rider/loadout.ts";
 import { Terrain } from "../src/world/terrain.ts";
 
 const [code = "MORELA", count = "3"] = process.argv.slice(2), room = code.toUpperCase(), seconds = Number(process.env.SECONDS ?? 0);
@@ -15,13 +17,13 @@ const url = (process.env.URL ?? "http://localhost:5173").replace(/^http/, "ws") 
 const NAMES = ["Wren", "Tamsin", "Bo", "Ilse", "Marlow", "Juno", "Pike"], ground = new Terrain(hashString(room)), MODE = { ground: 0, air: 1, rail: 2, tumble: 3 } as const;
 
 const ride = (i: number) => new Promise<void>((done) => {
-  const ws = new WebSocket(url), b = new Body(ground), pilot = new Autopilot(0.5 + 0.5 * ((i * 7) % 5) / 4, i + 1), m = newMotion(), seen = newMotion();
+  const ws = new WebSocket(url), rider = CAST[(i + 1) % CAST.length], board = BOARDS[(i * 2 + 1) % BOARDS.length], b = new Body(ground, tuneFor(rider.id, board.id)), pilot = new Autopilot(0.5 + 0.5 * ((i * 7) % 5) / 4, i + 1), m = newMotion(), seen = newMotion();
   const out = new Uint8Array(MOTION_BYTES + 1), view = new DataView(out.buffer, 1), bots = new Set<number>();
   let clock = 0, at = 0, lead: { x: number; z: number; vx: number; vz: number } | null = null, riding = false, acc = 0, last = performance.now(), me = 0;
   out[0] = KIND_MOTION;
   const now = () => clock + (performance.now() - at) / 1000;
   const label = (id: number, name: string) => { if (NAMES.includes(name)) bots.add(id); else bots.delete(id); };
-  ws.on("open", () => ws.send(JSON.stringify({ t: "hello", v: PROTOCOL, room, name: NAMES[i % NAMES.length], rider: CAST[(i + 1) % CAST.length].id })));
+  ws.on("open", () => ws.send(JSON.stringify({ t: "hello", v: PROTOCOL, room, name: NAMES[i % NAMES.length], rider: rider.id, board: board.id, paint: i % 4 })));
   ws.on("message", (raw: Buffer, binary: boolean) => {
     if (binary) {
       if (raw[0] !== KIND_SNAPSHOT) return;
